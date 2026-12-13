@@ -44,6 +44,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Optional: the VST plugin host (vst-host/, built on JUCE). Skipped
+      # unless the repository variable SHIP_VST_HOST is "true"; the installer
+      # then carries refthing-vst-host.exe. Read "Plugins (VST)" in
+      # docs/releasing.md — JUCE's licence — before turning it on.
+      - name: Build the plugin host
+        if: vars.SHIP_VST_HOST == 'true'
+        shell: pwsh
+        run: ./scripts/build-vst-host.ps1
+
       - name: Build, sign and publish
         uses: tauri-apps/tauri-action@v0
         env:
@@ -52,6 +61,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tauriScript: npx tauri
+          # With the plugin host: bundle it beside the app.
+          args: ${{ vars.SHIP_VST_HOST == 'true' && '--config src-tauri/tauri.vst.conf.json' || '' }}
           tagName: ${{ github.ref_name }}
           releaseName: RefThing ${{ github.ref_name }}
           releaseBody: |
@@ -60,6 +71,8 @@ jobs:
             Already installed? RefThing checks for updates when it starts — or use **Settings → Updates**.
 
             Windows may warn that the installer is from an unknown publisher (it isn't code-signed yet): choose **More info → Run anyway**.
+
+            ${{ vars.SHIP_VST_HOST == 'true' && 'RefThing is MIT-licensed. The plugin helper installed beside it (refthing-vst-host.exe, built on JUCE) is a separate program distributed under the AGPLv3: its licences are in refthing-vst-host.LICENSES.txt next to it, and its source is this repository at this tag (vst-host/).' || '' }}
           releaseDraft: false
           prerelease: false
           includeUpdaterJson: true

@@ -46,7 +46,7 @@ async fn spawn_app(workers: usize) -> TestApp {
         port: 0,
         data_dir: data_dir.clone(),
         static_dir: None,
-        boards_dir: None,
+        ..AppConfig::default()
     };
     let pools = db::connect(&data_dir.join("refthing.db"))
         .await
@@ -76,6 +76,7 @@ async fn spawn_app(workers: usize) -> TestApp {
         jobs,
         hub,
         resize_pool,
+        vst: refthing_server::services::vst::Vst::disabled(),
     };
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");

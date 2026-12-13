@@ -2,9 +2,9 @@
 //!
 //! Video: ffmpeg renders one frame. Audio: `RefThing`'s own waveform tile
 //! (`refthing_core::pipeline::waveform`), from the file decoded natively —
-//! WAV, AIFF, CAF, FLAC, MP3, Ogg Vorbis, AAC/M4A, ALAC, Matroska/WebM — or,
-//! for codecs with no native decoder (Opus, WMA, AC-3, AMR …), from the
-//! samples ffmpeg decodes. Either still goes through the image pyramid into
+//! WAV, AIFF, CAF, FLAC, MP3, Ogg Vorbis and Opus, AAC/M4A, ALAC,
+//! Matroska/WebM — or, for codecs with no native decoder (WMA, AC-3, AMR …),
+//! from the samples ffmpeg decodes. Either still goes through the image pyramid into
 //! the usual thumb/small/medium derivatives, so the canvas draws media
 //! posters exactly like images. `full` keeps serving the original media
 //! bytes for live playback.

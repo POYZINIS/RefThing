@@ -53,6 +53,9 @@ pub fn build_router(state: AppState) -> Router {
     // WebSocket: no timeout, no compression.
     let realtime = routes::ws::router();
 
+    // VST plugins: no timeout (a scan, or a plugin opening, takes a while).
+    let vst = routes::vst::router();
+
     // Blob bytes: no compression (already-compressed media). Originals'
     // named copies (for the desktop's "open in the default app"): no timeout.
     let blobs = routes::blobs::router().merge(routes::originals::router());
@@ -71,6 +74,7 @@ pub fn build_router(state: AppState) -> Router {
         .merge(ingest)
         .merge(board_files)
         .merge(realtime)
+        .merge(vst)
         .merge(blobs)
         .with_state(state);
     if let Some(static_dir) = static_dir {
@@ -154,9 +158,17 @@ async fn health(
         }
     }
 
+    // The app's version when one embeds this server (the desktop app);
+    // otherwise this crate's own.
+    let version = state
+        .config
+        .app_version
+        .as_deref()
+        .unwrap_or(env!("CARGO_PKG_VERSION"));
+
     Ok(axum::Json(serde_json::json!({
         "status": "ok",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": version,
         "pending_jobs": pending_jobs,
         "failed_jobs": failed_jobs,
         "blob_integrity": {

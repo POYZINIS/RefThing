@@ -163,6 +163,24 @@ pub async fn export_board(
     Ok(archive_path)
 }
 
+/// The blobs a board holds (`?1` = its id): its items' own, and the ones
+/// items refer to from their metadata — 3D models' textures
+/// (`model.textures.<channel>` = a blob hash) and VST plugins' saved states
+/// (`vst_state`; those have no previews).
+const BOARD_BLOBS_SQL: &str = "SELECT b.* FROM blobs b WHERE b.hash IN ( \
+         SELECT i.blob_id FROM items i \
+         WHERE i.board_id = ?1 AND i.blob_id IS NOT NULL \
+         UNION \
+         SELECT t.value FROM items i \
+         JOIN item_metadata m ON m.item_id = i.id, \
+              json_each(m.json, '$.model.textures') t \
+         WHERE i.board_id = ?1 AND t.type = 'text' \
+         UNION \
+         SELECT json_extract(m.json, '$.vst_state') FROM items i \
+         JOIN item_metadata m ON m.item_id = i.id \
+         WHERE i.board_id = ?1 AND json_type(m.json, '$.vst_state') = 'text' \
+     ) ORDER BY b.hash";
+
 async fn fetch_snapshot(pools: &Pools, board_id: Uuid) -> Result<BoardSnapshot, ExportError> {
     // One read transaction: a consistent snapshot even while edits land
     // (the `.ref` sync writes boards that are being worked on).
@@ -216,22 +234,10 @@ async fn fetch_snapshot(pools: &Pools, board_id: Uuid) -> Result<BoardSnapshot, 
     .fetch_all(&mut *tx)
     .await?;
 
-    // The items' own blobs, and the textures 3D models refer to from their
-    // metadata (`model.textures.<channel>` = a blob hash).
-    let blobs = sqlx::query_as::<_, Blob>(
-        "SELECT b.* FROM blobs b WHERE b.hash IN ( \
-             SELECT i.blob_id FROM items i \
-             WHERE i.board_id = ?1 AND i.blob_id IS NOT NULL \
-             UNION \
-             SELECT t.value FROM items i \
-             JOIN item_metadata m ON m.item_id = i.id, \
-                  json_each(m.json, '$.model.textures') t \
-             WHERE i.board_id = ?1 AND t.type = 'text' \
-         ) ORDER BY b.hash",
-    )
-    .bind(board_id)
-    .fetch_all(&mut *tx)
-    .await?;
+    let blobs = sqlx::query_as::<_, Blob>(BOARD_BLOBS_SQL)
+        .bind(board_id)
+        .fetch_all(&mut *tx)
+        .await?;
 
     let derivatives = sqlx::query_as::<_, (String, String, i64, i64, i64, String, i64)>(
         "SELECT d.blob_hash, d.level, d.width, d.height, d.byte_size, d.format, d.rev \

@@ -21,10 +21,16 @@ Verified working: Rust 1.98.0 MSVC.
 
 ## No-MSVC machines (this dev box)
 
-> **Read this if you're on this machine.** It has **no Visual Studio /
-> Build Tools installed** — no `link.exe`, no Windows SDK, no MSVC import
-> libraries. The guidance above (install VS Build Tools) remains the
-> **recommended path for fresh machines**; this box instead uses a shim.
+> **Read this if you're on this machine.** The shim below was set up when
+> it had **no Visual Studio / Build Tools installed** — no `link.exe`, no
+> Windows SDK, no MSVC import libraries. The guidance above (install VS
+> Build Tools) remains the **recommended path for fresh machines**.
+>
+> **Since then the Build Tools 2022 (C++ workload, Windows SDK, CMake,
+> Ninja) have been installed here** — they build the plugin host
+> (`vst-host/`, below). Rust still links through the shim, because
+> `.cargo/config.toml` says so; nobody has yet tried removing it and linking
+> with the real MSVC tools on this box.
 
 Linking works through a shim that lives entirely inside
 `backend/target/`:
@@ -155,6 +161,38 @@ two extra pieces:
   (Windows SDK). On this box the `RC` env var in `.cargo/config.toml`
   points at `backend/target/tools/rc.bat` (a `zig rc` wrapper), so no SDK
   is needed. On a fresh machine with VS Build Tools, `rc.exe` just works.
+
+## Plugin host (VST) — optional
+
+`vst-host/` is a small C++ program (JUCE) that loads VST3 plugins for the
+app. Nothing else needs it: without it RefThing builds, runs and tests as
+before, and plugin cards say plugins aren't available.
+
+- Needs the **MSVC C++ toolchain** — Visual Studio or the Build Tools with
+  "Desktop development with C++" — plus **CMake** and **Ninja** (on `PATH`,
+  or the ones that workload installs; the script finds them). The zig shim
+  above cannot build it.
+- `npm run build:vst` (`scripts/build-vst-host.ps1`) builds
+  `vst-host/build/refthing-vst-host.exe`. The first build downloads JUCE
+  (pinned in `vst-host/CMakeLists.txt`) and takes a few minutes; later ones
+  are quick. The build folder is gitignored and grows to about 600 MB
+  (JUCE's sources are some 260 MB of it); only the 5.5 MB exe ships.
+- A debug build (`npm run dev`, `npm run dev:app`) finds that file by
+  itself. A release server takes `REFTHING_VST_HOST=<path to the exe>`.
+  Building while RefThing is running is fine (the host in use is renamed
+  aside and removed by the next build); restart RefThing to use the new
+  one.
+- To try plugin editors in a real window without touching the working
+  boards or the mouse: a dev window on throwaway data
+  (`REFTHING_DATA_DIR`, with `REFTHING_PORT` and `REFTHING_DEV_URL` so it
+  runs beside the working one, and `REFTHING_DEV_WINDOW=x,y,width,height`
+  — logical pixels — so it opens there in the background and never takes
+  the keyboard from what is in use) and `REFTHING_VST_POINTER=<file>`,
+  from which the host reads the pointer (`vst-host/README.md`).
+  `npm run build:app` builds it first and bundles it beside the app; set
+  `REFTHING_NO_VST_HOST=1` to build the app without it.
+- Read the licence note in `vst-host/README.md` before distributing a build
+  that includes it.
 
 ## Windows Defender / performance
 

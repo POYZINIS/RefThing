@@ -1,6 +1,21 @@
 import { Application, Container, Graphics, type Texture } from 'pixi.js';
 import type { BlobInfo, Group, Item, Note } from '@/api/client';
 import { isBoardItem } from '@/color/items';
+import { isDesktop } from '@/shell/desktop';
+import { frameWidth, vstFrames } from '@/vst/frames';
+import {
+  cableCurve,
+  cables,
+  portPoint,
+  terminals,
+  usableAt,
+  type VstLink,
+  type VstNodeStatus,
+  vstBodyRect,
+  vstPorts,
+  vstStatusLine,
+  vstUnit,
+} from '@/vst/items';
 import { clampZoom, screenToWorld, wheelZoomFactor } from './coordinates';
 import { NodeInteractionController } from './NodeInteractionController';
 import { itemToNode, noteToNode } from './nodes/adapters';
@@ -14,6 +29,7 @@ import { type NoteTextureSource, noteTextureScale } from './nodes/NoteTextureSou
 import { type PyramidTextureSource, pyramidLevel } from './nodes/PyramidTextureSource';
 import { nodeKindRegistry } from './nodes/registry';
 import type { CanvasNode, NodeChange, SpriteNode } from './nodes/types';
+import type { VstCardView, VstTextureSource } from './nodes/VstTextureSource';
 import { themeColor } from './theme';
 import type { Guide, Rect } from './transform';
 import {
@@ -36,12 +52,30 @@ const CROP_CURVE_DELAY_MS = 40;
 /** Steps kept for the curve (only the last few shape the current segment). */
 const CROP_SAMPLES_KEPT = 8;
 
+/** A cable's width, screen px, and how far it bows out at least, card px. */
+const CABLE_PX = 2;
+const CABLE_SLACK = 36;
+
+/** A cable being dragged out of a port: drawn to the pointer. `detached`:
+ *  the plugin whose own cable is the one in hand (not drawn meanwhile). */
+export type CablePreview = {
+  from: { x: number; y: number };
+  to: { x: number; y: number };
+  detached?: string;
+};
+
 /** Numeric spatial-grid key (no string per cell per node per update). */
 const cellKey = (x: number, y: number) => (x + 1_048_576) * 2_097_152 + (y + 1_048_576);
 
 type CanvasOptions = {
   initialViewport?: ViewportState;
-  onViewportChange?: (viewport: ViewportState, source?: 'pan' | 'zoom' | 'release') => void;
+  /** `source`: what moved the camera — a `pan`, a `zoom` (the wheel, a
+   *  flight), the `release` of a press, or the `window` itself (its edge was
+   *  dragged, and the board stayed where it was on the screen). */
+  onViewportChange?: (
+    viewport: ViewportState,
+    source?: 'pan' | 'zoom' | 'release' | 'window',
+  ) => void;
   /** The eased camera Pixi actually painted this frame. DOM overlays (notes,
    *  selection shell, outlines) must position from THIS, not the target
    *  viewport, or they run ahead of the canvas while easing. */
@@ -72,6 +106,7 @@ type CanvasOptions = {
  * graph sorted by zIndex — notes and images interleave freely, and the
  * topmost painted node is the topmost hit. Owns the board's pointer input.
  * Only the note being edited leaves the canvas (hidden here, edited in DOM).
+ * Plugin cables are drawn here too, over the nodes, between their ports.
  */
 export class BoardCanvas {
   private readonly app = new Application();
@@ -94,6 +129,22 @@ export class BoardCanvas {
   private readonly modelTextures: ModelTextureSource = nodeKindRegistry.model.textureSourceFactory({
     onChange: () => this.renderVisible(),
   });
+  private readonly vstTextures: VstTextureSource = nodeKindRegistry.vst.textureSourceFactory();
+  /** Plugin cables (and the one being dragged): over every node. */
+  private readonly cableLayer = new Graphics();
+  private cablesDrawn = false;
+  private cableColor: string | null = null;
+  private cablePreview: CablePreview | null = null;
+  /** The board's plugin nodes, what the plugin host last said of them, and
+   *  what follows from both: each card's face and the cables that carry. */
+  private vstNodes = new Map<string, SpriteNode>();
+  private vstStatuses: ReadonlyMap<string, VstNodeStatus> = new Map();
+  private vstPending = false;
+  private vstViews = new Map<string, VstCardView>();
+  private vstCables: { from: string; to: string }[] = [];
+  /** The plugin nodes drawn right now: a new picture of one redraws. */
+  private vstOnScreen: ReadonlySet<string> = new Set();
+  private stopVstFrames: (() => void) | null = null;
   private readonly options: CanvasOptions;
   private readonly controller: NodeInteractionController;
   private readonly grid = new Map<number, CanvasNode[]>();
@@ -176,6 +227,8 @@ export class BoardCanvas {
     // Paint ranks are 0…n, so -1 keeps every group background under all nodes.
     this.groupBackdrop.zIndex = -1;
     this.scene.addChild(this.groupBackdrop);
+    this.cableLayer.zIndex = Number.MAX_SAFE_INTEGER;
+    this.scene.addChild(this.cableLayer);
     this.applyViewport();
     this.app.canvas.addEventListener('pointerdown', this.onPointerDown);
     this.app.canvas.addEventListener('pointermove', this.onPointerMove);
@@ -190,6 +243,11 @@ export class BoardCanvas {
     window.addEventListener('resize', this.onWindowResize);
     this.windowFrame = readWindowFrame();
     this.app.ticker.add(this.onTick);
+    // A plugin's editor is painted from the pictures the plugin host takes
+    // of it: each new one of a node on screen is a redraw.
+    this.stopVstFrames = vstFrames.subscribe((id) => {
+      if (this.vstOnScreen.has(id)) this.renderVisible();
+    });
     // The canvas draws at the end of our own tick instead of on Pixi's, so
     // a frame can be thrown away (onTick: pulled frames during a window
     // edge drag keep showing the last good one) or capped (Settings →
@@ -287,6 +345,11 @@ export class BoardCanvas {
     }
     this.grid.clear();
     for (const node of this.nodes) this.addToGrid(node);
+    this.vstNodes = new Map(
+      this.nodes.flatMap((node) => (node.kind === 'vst' ? [[node.id, node] as const] : [])),
+    );
+    vstFrames.retain(new Set(this.vstNodes.keys()));
+    this.refreshPlugins();
     const gifHashes = new Set<string>();
     for (const blob of blobs.values()) if (blob.mime_type === 'image/gif') gifHashes.add(blob.hash);
     this.gifTextures.sync(
@@ -343,7 +406,96 @@ export class BoardCanvas {
   /** Repaint what's on screen (theme change: unfilled notes' text follows
    *  the theme, and note textures key on it). */
   redraw(): void {
+    this.cableColor = null;
     this.renderVisible();
+  }
+
+  /** What the plugin host last said of the board's plugins (by item id);
+   *  `pending`: it is being asked right now. Cards repaint to match. */
+  setVstStatuses(statuses: ReadonlyMap<string, VstNodeStatus>, pending: boolean): void {
+    this.vstStatuses = statuses;
+    this.vstPending = pending;
+    this.refreshPlugins();
+    this.renderVisible();
+  }
+
+  /** Show a cable being dragged (world points); null ends it. */
+  setCablePreview(preview: CablePreview | null): void {
+    this.cablePreview = preview;
+    this.renderVisible();
+  }
+
+  /** Each plugin card's face and the cables that carry sound, from the
+   *  nodes and the host's word. Not per frame: only when either changes. */
+  private refreshPlugins(): void {
+    this.vstViews = new Map();
+    this.vstCables = [];
+    if (this.vstNodes.size === 0) return;
+    const ports = new Map(
+      [...this.vstNodes.values()].map((node) => [
+        node.id,
+        vstPorts(node.vst?.instrument ?? false, this.vstStatuses.get(node.id)),
+      ]),
+    );
+    const links: VstLink[] = [...this.vstNodes.values()].map((node) => ({
+      id: node.id,
+      to: node.vst?.to ?? null,
+      input: ports.get(node.id)?.input ?? false,
+      output: ports.get(node.id)?.output ?? false,
+    }));
+    this.vstCables = cables(links);
+    const loaded = new Set(
+      links.filter((link) => this.vstStatuses.get(link.id)?.status === 'loaded').map((l) => l.id),
+    );
+    const toDevice = terminals(links, loaded);
+    const feeding = new Set(this.vstCables.map((cable) => cable.from));
+    const fed = new Set(this.vstCables.map((cable) => cable.to));
+    for (const link of links) {
+      this.vstViews.set(link.id, {
+        ports: { input: link.input, output: link.output },
+        line: vstStatusLine(this.vstStatuses.get(link.id), toDevice.has(link.id), this.vstPending),
+        output: toDevice.has(link.id) ? 'device' : feeding.has(link.id) ? 'cabled' : 'open',
+        fed: fed.has(link.id),
+      });
+    }
+  }
+
+  /** The cables, from the nodes' live positions (a card mid-drag pulls its
+   *  cables along), and the one being dragged. */
+  private drawCables(): void {
+    const layer = this.cableLayer;
+    const preview = this.cablePreview;
+    if (this.vstCables.length === 0 && !preview) {
+      if (this.cablesDrawn) layer.clear();
+      this.cablesDrawn = false;
+      return;
+    }
+    this.cablesDrawn = true;
+    this.cableColor ??= themeColor('--color-accent', '#3d6fb6');
+    const color = this.cableColor;
+    const zoom = this.renderedViewport.zoom;
+    const width = CABLE_PX / zoom;
+    layer.clear();
+    const curve = (
+      from: { x: number; y: number },
+      to: { x: number; y: number },
+      slack: number,
+      alpha: number,
+    ) => {
+      const { c1, c2 } = cableCurve(from, to, slack);
+      layer.moveTo(from.x, from.y);
+      layer.bezierCurveTo(c1.x, c1.y, c2.x, c2.y, to.x, to.y);
+      layer.stroke({ color, alpha, width, cap: 'round' });
+    };
+    for (const cable of this.vstCables) {
+      if (cable.from === preview?.detached) continue;
+      const source = this.vstNodes.get(cable.from);
+      const target = this.vstNodes.get(cable.to);
+      if (!source || !target) continue;
+      const slack = CABLE_SLACK * vstUnit(source);
+      curve(portPoint(source, 'out'), portPoint(target, 'in'), slack, 0.9);
+    }
+    if (preview) curve(preview.from, preview.to, CABLE_SLACK / zoom, 0.55);
   }
 
   /** Show a model at `settings` while its view is dragged (orbit mode);
@@ -474,6 +626,40 @@ export class BoardCanvas {
       .map((node) => node.rotatedBounds());
   }
 
+  /**
+   * World bounds of every node painted over the node `id` that reaches into
+   * it. (A plugin's live editor is a window laid over the board: it is cut
+   * away where these are, so what is in front of the node stays in front.)
+   */
+  nodesOver(id: string): Rect[] {
+    const node = this.vstNodes.get(id) ?? this.nodes.find((candidate) => candidate.id === id);
+    if (!node) return [];
+    const own = node.rotatedBounds();
+    const cellSize = 512;
+    const seen = new Set<string>();
+    const over: Rect[] = [];
+    for (let x = Math.floor(own.left / cellSize); x <= Math.floor(own.right / cellSize); x += 1) {
+      for (let y = Math.floor(own.top / cellSize); y <= Math.floor(own.bottom / cellSize); y += 1) {
+        for (const other of this.grid.get(cellKey(x, y)) ?? []) {
+          if (other.zIndex <= node.zIndex || other.id === this.hiddenNodeId || seen.has(other.id)) {
+            continue;
+          }
+          seen.add(other.id);
+          const bounds = other.rotatedBounds();
+          if (
+            bounds.left < own.right &&
+            bounds.right > own.left &&
+            bounds.top < own.bottom &&
+            bounds.bottom > own.top
+          ) {
+            over.push(bounds);
+          }
+        }
+      }
+    }
+    return over;
+  }
+
   /** Id of the topmost node under a client point, or null. */
   nodeIdAt(clientX: number, clientY: number): string | null {
     return this.controller.nodeAt(clientX, clientY)?.id ?? null;
@@ -491,6 +677,8 @@ export class BoardCanvas {
     window.removeEventListener('pointercancel', this.onPointerUp);
     window.removeEventListener('resize', this.onWindowResize);
     this.app.ticker.remove(this.onTick);
+    this.stopVstFrames?.();
+    vstFrames.want(new Map());
     this.gifTextures.dispose();
     this.pyramidTextures.dispose();
     this.noteTextures.dispose();
@@ -498,6 +686,7 @@ export class BoardCanvas {
     this.modelTextures.dispose();
     this.paletteTextures.dispose();
     this.wheelTextures.dispose();
+    this.vstTextures.dispose();
     this.app.destroy(true, { children: true, texture: false });
   }
 
@@ -515,6 +704,9 @@ export class BoardCanvas {
     const visibleCards = new Set<string>();
     const visibleModels = new Set<string>();
     const visibleTools = new Set<string>();
+    const visiblePlugins = new Set<string>();
+    // Loaded plugins on screen, and how wide (px) each one's editor shows.
+    const pictured = new Map<string, number>();
     const zoom = this.renderedViewport.zoom;
     const dpr = window.devicePixelRatio;
     const modelScale = String(modelTextureScale(zoom, dpr));
@@ -542,6 +734,36 @@ export class BoardCanvas {
       } else if (node.kind === 'colorwheel') {
         visibleTools.add(node.id);
         texture = this.wheelTextures.texture(node, cardScale, zoom);
+      } else if (node.kind === 'vst') {
+        visiblePlugins.add(node.id);
+        const picture = vstFrames.get(node.id);
+        let view = this.vstViews.get(node.id);
+        if (this.vstStatuses.get(node.id)?.status === 'loaded') {
+          // Until its editor's size is known a small picture will do: the
+          // answer says the size.
+          const body = vstBodyRect(node);
+          pictured.set(node.id, frameWidth(body ? body.width * zoom * dpr : 0));
+          // In the app's own window a plugin is used by pointing at it —
+          // where its editor can be drawn the size it shows here (vst/live.ts).
+          // Where it can't (shown too small, turned, or a plugin that only
+          // draws at its own size), its header says how to get to it.
+          const editor = picture?.editor;
+          if (isDesktop && view && body && editor && !picture.windowed) {
+            // Physical px across on screen, against the editor's own.
+            const shown = zoom * dpr;
+            const usable =
+              node.rotation % 360 === 0 &&
+              usableAt(Math.round(body.width * shown), editor.w * editor.scale, editor.fixed) &&
+              usableAt(Math.round(body.height * shown), editor.h * editor.scale, editor.fixed);
+            if (!usable) {
+              view = {
+                ...view,
+                line: { ...view.line, text: `${view.line.text} · double-click to use` },
+              };
+            }
+          }
+        }
+        texture = this.vstTextures.texture(node, cardScale, view, picture, zoom * dpr);
       } else if (node.kind === 'model') {
         // The rendered view once it arrives; the card until then, and with
         // the reason when the model can't be opened.
@@ -569,7 +791,11 @@ export class BoardCanvas {
     this.modelTextures.retain(visibleModels);
     this.paletteTextures.retain(visibleTools);
     this.wheelTextures.retain(visibleTools);
+    this.vstTextures.retain(visiblePlugins);
+    this.vstOnScreen = visiblePlugins;
+    vstFrames.want(pictured);
     this.drawGroupBackdrops();
+    this.drawCables();
     this.scene.sortableChildren = true;
   }
 
@@ -710,7 +936,7 @@ export class BoardCanvas {
     }
     if (shift) {
       this.publishRenderedViewport();
-      this.options.onViewportChange?.(this.getViewport(), 'pan');
+      this.options.onViewportChange?.(this.getViewport(), 'window');
     }
   };
 
@@ -744,7 +970,7 @@ export class BoardCanvas {
     move(last.x, last.y, true);
     this.cropSamples = [];
     this.cropApplied = { x: 0, y: 0 };
-    this.options.onViewportChange?.(this.getViewport(), 'pan');
+    this.options.onViewportChange?.(this.getViewport(), 'window');
   }
 
   /** Whether the previous tick drew (frames are only ever skipped singly). */

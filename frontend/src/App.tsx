@@ -131,10 +131,12 @@ import {
 } from '@/state/commands';
 import { type HistoryEntry, prepareCommand } from '@/state/history';
 import { useBoardFilter } from '@/state/useBoardFilter';
+import { useVstStore } from '@/state/vstStore';
 import { useAppearance } from '@/ui/appearance';
 import { Icon } from '@/ui/Icon';
 import { reducedMotion } from '@/ui/motion';
 import { useProximityReveal } from '@/ui/useProximityReveal';
+import { useVst } from '@/vst/useVst';
 
 /** How long a deselected colour wheel eases back into its canvas picture
  *  (index.css tool-out). */
@@ -240,6 +242,14 @@ function BoardApp() {
     () => undefined,
   );
   const swatchPressRef = useRef<(event: PointerEvent) => boolean>(() => false);
+  // What the server says of the plugin host (vst/useVst.ts), handed over
+  // by the board socket.
+  const vstEventRef = useRef<(kind: string, payload: unknown) => void>(() => undefined);
+  // The camera's moves go to the plugins too: a camera brought to a plugin
+  // stays on it until the camera is taken somewhere else (vst/useVst.ts).
+  const vstCameraRef = useRef<(source?: 'pan' | 'zoom' | 'release' | 'window') => void>(
+    () => undefined,
+  );
   const [pullGhost, setPullGhost] = useState<{ hex: string; x: number; y: number } | null>(null);
   const [healthDismissed, setHealthDismissed] = useState(false);
   const theme = useAppearance((state) => state.resolved);
@@ -520,6 +530,7 @@ function BoardApp() {
       boardId: activeBoardId,
       clientId: CLIENT_ID,
       onPosterReady: () => boardCanvas.current?.clearTextureFailures(),
+      onJob: (kind, payload) => vstEventRef.current(kind, payload),
     });
     socket.current = sync;
     const queue = new BatchQueue(activeBoardId, CLIENT_ID);
@@ -538,8 +549,10 @@ function BoardApp() {
       onViewportChange: (viewport, source) => {
         // The target camera is only read by saves and the view manager, so a
         // pan updates it once on release instead of re-rendering per move
-        // (overlays follow the rendered camera, not this).
-        if (source !== 'pan') setViewport(viewport);
+        // (overlays follow the rendered camera, not this) — nor does the
+        // window's own edge being dragged.
+        if (source !== 'pan' && source !== 'window') setViewport(viewport);
+        vstCameraRef.current(source);
         if (viewportSaveTimer.current) clearTimeout(viewportSaveTimer.current);
         viewportSaveTimer.current = setTimeout(() => {
           void saveViewport(viewport);
@@ -782,6 +795,33 @@ function BoardApp() {
     for (const note of renderedNotes) byId.set(note.id, noteToNode(note));
     return byId;
   }, [baseItemNodes, blobsByHash, previewPatches, dragPreview, renderedNotes]);
+  // Plugins (VST): the host follows the board's plugin items and cables;
+  // ports, plugin windows and their menus (vst/useVst.ts).
+  const vst = useVst({
+    boardId: snapshot?.board.id ?? null,
+    items: snapshotItems,
+    canvas: boardCanvas,
+    host: canvasHost,
+    nodes: boardNodesById,
+    unsent: () => batchQueue.current?.unacknowledged().length ?? 0,
+    commit: (ops, label) => commitBoardOps.current(ops, label),
+    send: (ops) => sendOpsRef.current(ops),
+    topZ: () => (snapshot ? topZ(snapshot) : 0),
+    select: (ids) => {
+      setNoteEditingId(null);
+      setSelectedNodeIds(ids);
+    },
+    selected: () => selectedNodeIds,
+    notify: (title, message) => (message ? setNotice({ title, message }) : flash(title)),
+  });
+  vstEventRef.current = vst.onServerEvent;
+  vstCameraRef.current = vst.cameraMoved;
+  // A menu or panel that opens may lie over a plugin's live editor, which is
+  // a window on top of the page: it is told at once, and makes way.
+  const vstPageChanged = useRef(vst.pageChanged);
+  vstPageChanged.current = vst.pageChanged;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: these are the triggers
+  useEffect(() => vstPageChanged.current(), [menu, settingsOpen, snapshotsOpen, notice]);
   const orbitCandidate = orbit ? boardNodesById.get(orbit.id) : undefined;
   const orbitNode = orbitCandidate && orbitCandidate.kind === 'model' ? orbitCandidate : null;
   const boardNodes = useMemo(() => [...boardNodesById.values()], [boardNodesById]);
@@ -1278,6 +1318,15 @@ function BoardApp() {
           .then((bytes) => actionsRef.current.importBoards([new File([bytes], node.label)]));
         return;
       }
+      // A plugin file sitting on a board as a card loads as its plugin (the
+      // installed one of that name — the card's own bytes are never run).
+      if (vst.takesFile(original)) {
+        void vst.addFiles([node.label], {
+          x: node.x + node.width / 2,
+          y: node.y + node.height / 2,
+        });
+        return;
+      }
       if (!opensFilesLocally) {
         window.open(blobUrl(node.blobHash, 'full'), '_blank', 'noopener');
         return;
@@ -1629,7 +1678,17 @@ function BoardApp() {
      *  decide how it draws), centred where they arrived. Empty entries —
      *  dropped folders — are skipped. */
     addFiles: (files: FileList | File[], client: { x: number; y: number } | null = null) => {
-      const accepted = Array.from(files).filter((file) => file.size > 0);
+      // A plugin (.vst3) isn't kept as a file: it becomes the plugin, loaded
+      // from where it is installed. (Before the size check: a plugin is
+      // often a folder, which arrives empty.)
+      const pluginFiles = Array.from(files).filter(vst.takesFile);
+      if (pluginFiles.length > 0) {
+        void vst.addFiles(
+          pluginFiles.map((file) => file.name),
+          actionsRef.current.dropPoint(client),
+        );
+      }
+      const accepted = Array.from(files).filter((file) => file.size > 0 && !vst.takesFile(file));
       // A PureRef board comes in whole, as a board of its own.
       const boardFiles = accepted.filter(isBoardFile);
       const rest = accepted.filter((file) => !isBoardFile(file));
@@ -1758,8 +1817,11 @@ function BoardApp() {
       );
     }
   };
-  // Alt+drag (bindings `pull_color`) on a swatch pulls a copy of it out.
+  // Presses taken before the canvas or the selection shell reads them: a
+  // plugin port pulls a cable (bindings `connect`), and Alt+drag (bindings
+  // `pull_color`) on a swatch pulls a copy of it out.
   swatchPressRef.current = (event) => {
+    if (vst.portPress(event)) return true;
     const action = resolvePress(event.button, heldModifiers(event, isHeld), 'swatch');
     if (action !== 'pull_color') return false;
     const hit = swatchUnder(event.clientX, event.clientY);
@@ -1810,9 +1872,11 @@ function BoardApp() {
               ? 'media'
               : node.kind === 'model'
                 ? 'model'
-                : node.kind === 'file'
-                  ? 'file'
-                  : 'item';
+                : node.kind === 'vst'
+                  ? 'vst'
+                  : node.kind === 'file'
+                    ? 'file'
+                    : 'item';
     const action = bindings().doubleClick[target];
     if (action === 'zoom_to_fit') {
       actions.zoomToFit();
@@ -1839,8 +1903,13 @@ function BoardApp() {
       actions.orbitModel(nodeId);
       return;
     }
+    if (action === 'open_plugin' && node.kind === 'vst') {
+      vst.open(nodeId);
+      return;
+    }
     if (action === 'open_file' && node.kind !== 'note') {
-      actions.openFile(node);
+      // (A plugin shown as a plain card — its feature off — has no file.)
+      if (node.blobHash) actions.openFile(node);
       return;
     }
     if (action !== 'zoom_to_item') return;
@@ -1945,7 +2014,13 @@ function BoardApp() {
           poster: node.kind === 'note' ? undefined : node.poster,
           colors: node.kind === 'palette' ? node.colors : undefined,
           wheel: node.kind === 'colorwheel' ? node.wheel : undefined,
+          vst: node.kind === 'vst' ? node.vst : undefined,
         }));
+      },
+      /** What the plugin host last said (host state, each plugin's status). */
+      get vst() {
+        const { host, nodes, available, syncing, live } = useVstStore.getState();
+        return { host, nodes, available, syncing, live };
       },
       notes: snapshot?.notes.map((note) => ({ id: note.id, text: noteText(note.content_json) })),
       get groups() {
@@ -2066,15 +2141,24 @@ function BoardApp() {
       actions.addFiles(files, client);
       return;
     }
-    const all = Array.from(files).filter((file) => file.size > 0);
+    const all = Array.from(files).filter((file) => file.size > 0 && !vst.takesFile(file));
+    const pluginFiles = Array.from(files).filter(vst.takesFile);
     // Board files need no board to land on: each becomes its own.
     const boardFiles = all.filter(isBoardFile);
     if (boardFiles.length > 0) await actions.importBoards(boardFiles);
     const accepted = all.filter((file) => !isBoardFile(file));
-    if (accepted.length === 0) return;
+    if (accepted.length === 0 && pluginFiles.length === 0) return;
     await createAndOpenBoard('Untitled board');
     // A new board opens framed on the world origin.
-    await ingest(accepted, { x: 0, y: 0 }, { ...arrivalCamera(), zoom: 1 }, placeDropped);
+    if (accepted.length > 0) {
+      await ingest(accepted, { x: 0, y: 0 }, { ...arrivalCamera(), zoom: 1 }, placeDropped);
+    }
+    if (pluginFiles.length > 0) {
+      await vst.addFiles(
+        pluginFiles.map((file) => file.name),
+        { x: 0, y: 0 },
+      );
+    }
   };
 
   // With no board yet (first run) the board group stays out: it's the way in.
@@ -2311,6 +2395,11 @@ function BoardApp() {
           { separator: true, label: 'text' },
         ];
 
+  // More Formats: the kinds of thing a board can hold beyond files dropped
+  // on it — each found where it is installed on this computer, not picked
+  // as a file. One entry per format, with that format's own menu under it.
+  // (Built only while the canvas menu is up: a list can be long.)
+  const moreFormats: MenuEntry[] = menu?.kind === 'canvas' ? vst.formatEntries(menu.world) : [];
   const canvasMenu: MenuEntry[] = [
     { label: 'Add Note', action: () => actions.addNoteAt(menu?.world ?? { x: 0, y: 0 }) },
     {
@@ -2319,6 +2408,9 @@ function BoardApp() {
       action: () => void actions.pasteImages(menu?.world ?? null),
     },
     { label: 'Add Files…', shortcut: `${primaryKey}O`, action: actions.add_files },
+    ...(moreFormats.length > 0
+      ? [{ label: 'More Formats', action: () => undefined, submenu: moreFormats }]
+      : []),
     { separator: true, label: 'view' },
     {
       label: 'Search…',
@@ -2394,6 +2486,8 @@ function BoardApp() {
             }
             setMenu({ kind: 'selection', client: { x: event.clientX, y: event.clientY }, world });
           } else {
+            // The plugin list is fetched when a menu first wants it.
+            vst.wantPlugins();
             setMenu({ kind: 'canvas', client: { x: event.clientX, y: event.clientY }, world });
           }
         }}
@@ -2771,6 +2865,7 @@ function BoardApp() {
                     const lone = shellNodes.length === 1 ? shellNodes[0] : undefined;
                     if (!lone || lone.kind === 'note') return [];
                     if (lone.kind === 'colorwheel') return [];
+                    if (lone.kind === 'vst') return vst.nodeEntries(lone);
                     if (lone.kind === 'palette') {
                       const colors = lone.colors ?? [];
                       return [
@@ -2786,6 +2881,9 @@ function BoardApp() {
                         },
                       ];
                     }
+                    // Nothing to sample, open or download without a file (a
+                    // plugin card shown as a plain file while plugins are off).
+                    if (!lone.blobHash) return [];
                     return [
                       ...(lone.kind !== 'file'
                         ? [
@@ -2804,21 +2902,30 @@ function BoardApp() {
                           ]
                         : []),
                       ...(lone.kind === 'file'
-                        ? [{ label: 'Open', action: () => actions.openFile(lone) }]
+                        ? [
+                            {
+                              label: vst.takesFile({ name: lone.label })
+                                ? 'Load as Plugin'
+                                : 'Open',
+                              action: () => actions.openFile(lone),
+                            },
+                          ]
                         : []),
                       { label: 'Download', action: () => actions.download(lone) },
                     ];
                   })(),
                   ...modelMenu,
                   ...(shellNodes.some(
-                    (node) => node.kind === 'palette' || node.kind === 'colorwheel',
+                    (node) =>
+                      node.kind === 'palette' || node.kind === 'colorwheel' || node.kind === 'vst',
                   )
                     ? []
                     : [{ label: 'Restore Proportions', action: actions.restoreProportions }]),
                   ...(shellNodes.length === 1 &&
                   shellNodes[0]?.kind !== 'note' &&
                   shellNodes[0]?.kind !== 'palette' &&
-                  shellNodes[0]?.kind !== 'colorwheel'
+                  shellNodes[0]?.kind !== 'colorwheel' &&
+                  shellNodes[0]?.kind !== 'vst'
                     ? [
                         cropNodeId === shellNodes[0]?.id
                           ? {

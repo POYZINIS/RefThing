@@ -339,8 +339,9 @@ PHASE 8 — MULTI-DEVICE / COLLABORATION           [REMOVED FROM SCOPE]
 Cut entirely. Not pursuing real-time multi-device sync, presence
 indicators, or CRDT conflict resolution. Consequences of the cut:
 - No yrs (CRDT) dependency needed.
-- WebSocket board-diff broadcast removed from Phase 2 — not building
-  a sync layer for now.
+- No sync layer. The WebSocket board-diff broadcast stays only as the
+  receive path described in Phase 2 item 6 (two windows on one board, job
+  events); the server refuses anything a client sends over it.
 - Undo/redo stays a plain linear local command stack (no need to
   reconcile against concurrent remote edits).
 
@@ -394,9 +395,12 @@ Done:
   / file. Probes intrinsic size (image header, ffprobe), so items land at
   their true proportions (long edge capped at 1600). Duration goes into
   item_metadata.
-- media_poster job: ffmpeg frame (video) or waveform (audio) -> poster
-  pyramid. Every level is a real WebP, never an alias of the media bytes.
-  Without ffmpeg, media still ingests and draws as a card.
+- media_poster job: an ffmpeg frame (video) or RefThing's own waveform
+  tile (audio) -> poster pyramid. Every level is a real WebP, never an
+  alias of the media bytes. Audio is decoded in-process (Symphonia;
+  rusty-opus for Opus), so waveforms need no ffmpeg — it is only the
+  fallback for the few codecs with no native decoder (WMA, AC-3, AMR).
+  Without ffmpeg, video still ingests and draws as a card.
 - /blob/{hash}/full honors Range (206/416), so live media can seek.
 - Frontend kinds video / audio / file in the node registry.
   CardTextureSource (pretext-wrapped filename, type, size, duration) is
@@ -465,8 +469,8 @@ Done:
   model (sky filtered out) into a palette. The corner button that toggled
   the theme brings the wheel; the theme stays in Settings.
 Differences from the plan text: the audio mini-player is the native
-<audio> element, not a custom Web Audio transport. The waveform comes
-from ffmpeg, not symphonia.
+<audio> element, not a custom Web Audio transport. (The waveform came
+from ffmpeg until 0.3.2; it is Symphonia now, as the plan said.)
 3D differs from the plan text too: no sidecar and no model-viewer — the
 client renders both poster and live view in one worker, because each item
 has its own camera and shading (a server poster per blob couldn't follow
@@ -526,6 +530,81 @@ Onboarding checklist for a new item type (document in /docs):
      + register it.
   3. No core engine, schema migration, or canvas code changes required.
   4. Ship behind a feature flag if experimental.
+
+PHASE 12 — PLUGINS (VST)                  [FIRST CUT: Windows, VST3, behind features.vst]
+--------------------------------------------------------------------
+Status (2026-12-11):
+Goal: load a VST instrument or effect onto a board as a node, cable nodes
+together, hear the result. Bare bones on our side — the plugin draws its
+own interface and does the work.
+Done:
+- vst-host/: a small C++ program on JUCE (only juce_audio_processors and
+  juce_audio_devices; VST3 hosting; a 5.5 MB exe, optional in every
+  build). A separate process, so a plugin that crashes takes the host
+  down, not RefThing. JSON lines over stdin/stdout.
+- A plugin is a blob-less `vst` item: a header strip with ports over the
+  plugin's own interface. Effects have an input and an output;
+  instruments only an output (the plugin says which it is). Drag from a
+  port to cable; drop a cable on nothing to pull it out. Whatever isn't
+  cabled into another plugin plays to the audio device, so the last
+  effect in a chain is the output. Cables are ordinary undoable ops.
+- Add one by dropping its .vst3 file on the board (the installed plugin
+  of that name is loaded; the file itself is never copied or run), or
+  right-click the canvas: More Formats > VST3 (the plugins found in the
+  system's VST3 folders, instruments then effects, and Scan for Plugins).
+  A plugin's settings are saved with the board.
+- More Formats is the board menu's home for what a board can hold beyond
+  dropped files: one entry per format, each with a menu of its own. The
+  niche formats go there as they are added — many have a standard folder
+  on the system to look in, as VST3 does — so the menu's first level
+  stays short.
+- The plugin's interface is rendered in the app, by the plugin: the host
+  keeps the plugin's editor open out of sight and its picture is painted
+  into the node (a few times a second, only while it changes), so it
+  pans, zooms and stacks like any item. In the desktop app a plugin is
+  used by pointing at it: while the pointer is on its interface the
+  editor itself is there, live, with the real mouse and keyboard and
+  nothing of ours in between; the moment the pointer leaves, the board's
+  own controls are back. No mode, no key. The node's header strip is
+  always the board's (click selects, drag moves). The plugin is asked to
+  draw itself at the node's size on screen, 50–300% of its own; one that
+  can't (it keeps its size, or draws in a web view) is live at 100% only,
+  and says "double-click to use" in its header elsewhere. The double-click
+  puts the camera on the plugin: its whole node in view, as large as the
+  window lets it be used, and again whenever the window is resized — until
+  any camera control moves the camera, which is the user's again. Over a
+  live plugin the board's pan button still pans, and a turn of the wheel
+  the plugin does nothing with zooms the board (on a knob or a list the
+  wheel is the plugin's). A plugin with no editor gets a plain panel of
+  its parameters.
+  "Open in Its Own Window" is in the node's menu (and is what a browser
+  gets).
+- Hard limit of 10 loaded plugins, with a 1–10 slider in Settings →
+  Audio, beside the output device (Windows' own audio, WASAPI). Cards
+  past the limit wait and say so.
+- A plugin that isn't installed, won't open, or crashed the host says so
+  on its card; a crashing plugin is left out until Reload Plugin; a host
+  that keeps ending is not restarted in a loop.
+- Instruments are played from every connected MIDI input; Play Test Note
+  in a card's menu needs no keyboard.
+Open:
+- macOS / Linux (the host is portable JUCE; the build script, device
+  choice and packaging are Windows-only so far). AU, CLAP: not planned
+  for now. VST2 cannot be hosted: it needs Steinberg's VST2 SDK, which is
+  no longer licensed to new developers, and JUCE ships none of it.
+- Audio into the graph (a board's audio items, a microphone), MIDI from
+  the board, more than one cable per output, tempo / transport.
+- The live editor is the host's native window laid over the node, so it
+  is unrotated only, the picture is what shows while the board moves
+  (and the pointer has to move again before the editor comes back), a
+  pan or zoom can't start with the pointer on a live editor (the header
+  strip and the board around it are where the board is held), and it is
+  Windows only. A rotatable live editor would need the plugin's frames
+  and the page's input piped both ways.
+- More formats under More Formats, and a menu of their own for plugins
+  (favourites, recent, by maker) once there are many.
+- JUCE's licence (AGPLv3 or commercial) against RefThing's MIT: decide
+  before a release ships the host. See vst-host/README.md.
 
 
 ========================================================================

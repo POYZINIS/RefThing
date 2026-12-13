@@ -13,9 +13,12 @@ export type Features = {
   audio: boolean;
   /** 3D model items (GLB / glTF / FBX / .blend): rendered views + orbit. */
   model: boolean;
+  /** Plugin items (VST3): their card, ports and cables. Off, they stay on
+   *  the board as plain cards and no plugin is loaded. */
+  vst: boolean;
 };
 
-const DEFAULTS: Features = { video: true, audio: true, model: true };
+const DEFAULTS: Features = { video: true, audio: true, model: true, vst: true };
 
 function load(): Features {
   try {

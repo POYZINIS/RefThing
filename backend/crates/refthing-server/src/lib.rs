@@ -113,6 +113,15 @@ pub async fn run_with_shutdown(
         config.boards_dir.clone(),
     );
 
+    // VST plugins run in a helper process, started when first needed. The
+    // states plugins left behind that nothing points at any more go now.
+    let vst = services::vst::Vst::new(vst_host_program(&config).as_deref(), &config.data_dir);
+    match services::vst::forget_unused_states(&pools, &blob_store).await {
+        Ok(0) => {}
+        Ok(forgotten) => tracing::info!(forgotten, "unused plugin states deleted"),
+        Err(error) => tracing::warn!(%error, "plugin state cleanup skipped"),
+    }
+
     let state = AppState {
         config: Arc::new(config),
         auth_token: Arc::from(Uuid::now_v7().to_string()),
@@ -121,7 +130,9 @@ pub async fn run_with_shutdown(
         jobs,
         hub,
         resize_pool,
+        vst: vst.clone(),
     };
+    services::vst::spawn_events(state.clone());
 
     let addr = format!("{}:{}", state.config.host, state.config.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
@@ -133,8 +144,33 @@ pub async fn run_with_shutdown(
         .with_graceful_shutdown(shutdown)
         .await?;
 
+    // The plugins hand back their states on the way out; those are in the
+    // boards before the board files are written one last time.
+    vst.shut_down().await;
     ref_sync.flush().await;
     Ok(())
+}
+
+/// The VST host program: the configured one; in a debug build, failing that,
+/// the one `scripts/build-vst-host.ps1` builds in this repository. (Never
+/// one found by a relative path: the working directory is wherever a board
+/// file was opened from.)
+fn vst_host_program(config: &AppConfig) -> Option<std::path::PathBuf> {
+    if config.vst_host.is_some() {
+        return config.vst_host.clone();
+    }
+    if cfg!(debug_assertions) {
+        let name = if cfg!(windows) {
+            "refthing-vst-host.exe"
+        } else {
+            "refthing-vst-host"
+        };
+        let built = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../vst-host/build")
+            .join(name);
+        return built.is_file().then_some(built);
+    }
+    None
 }
 
 async fn shutdown_signal() {

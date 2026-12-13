@@ -10,10 +10,11 @@ product spec and `docs/architecture.md` for the module map.
 | Task | Command |
 |:-----|:--------|
 | **Start the desktop app** (double-click; rebuilds first if sources changed) | `RefThing.bat` |
-| **Start the Tauri dev window** (double-click; hot reload, repo `data/`) | `RefThing Dev.bat` |
+| **Start the Tauri dev window** (double-click; hot reload, repo `data/` — or the folder `REFTHING_DATA_DIR` names, to try the window on throwaway data; `REFTHING_PORT` + `REFTHING_DEV_URL` then let it run beside the working one, and `REFTHING_DEV_WINDOW=x,y,width,height` opens it there in the background, without taking focus — use it whenever a test opens the window; see `src-tauri/src/main.rs`) | `RefThing Dev.bat` |
 | Run frontend dev server | `npm run dev` |
 | Run desktop app (Tauri window) | `npm run dev:app` |
-| Build desktop app (installer) | `npm run build:app` |
+| Build desktop app (installer; builds and bundles the plugin host first where the C++ toolchain is installed) | `npm run build:app` |
+| Build the plugin (VST) host alone (needs MSVC C++ tools + CMake + Ninja; first run downloads JUCE; fine while RefThing is running — restart it to use the new host) | `npm run build:vst` |
 | **Release** (GitHub Actions builds, signs and publishes; installed apps update from it) | bump `src-tauri/tauri.conf.json` version, `git tag vX.Y.Z && git push origin vX.Y.Z` — see `docs/releasing.md` |
 | Frontend unit tests (transform math, commands, history, filters) | `npm test` |
 | Browser gesture tests (boots its own isolated stack on 7191/5191 with a temp data dir; set `BASE_URL` to target a running one) | `npm run test:e2e` |
@@ -44,6 +45,12 @@ frontend/           React + PixiJS app (Vite)
                     model items to bitmaps (never in the main bundle)
   src/color/        colour: harmonies, palette sampling, the blob-less
                     palette / colorwheel items (pure, unit-tested)
+  src/vst/          plugins: the blob-less `vst` item, ports and cable rules
+                    (items.ts — pure, unit-tested), the board's plugin
+                    gestures and menus (useVst.ts), the plugin's own editor
+                    in its node — pictures of it (frames.ts) and its place
+                    there (live.ts, overlap.ts), where the host shows the
+                    real window while the pointer is on it
   src/components/   UI chrome only (toolbar, panels, dialogs)
   src/state/        zustand stores; history.ts = command/undo engine
                     (prepareCommand + applyBoardOps — applyOps delegates to it);
@@ -54,6 +61,9 @@ frontend/tests/     node:test unit suites + gesture-paths.mjs (canonical
                     motion primitives from the testing conventions)
 frontend/e2e/       Playwright browser suites (isolated seeded boards)
 sidecar/            Node service for Node-only rendering (stub until Phase 11)
+vst-host/           C++ / JUCE helper program that loads VST3 plugins and
+                    plays them (optional; its own CMake build, not part of
+                    the Rust workspace). See `vst-host/README.md`
 src-tauri/          Tauri desktop app (standalone crate, NOT in the backend
                     workspace) — embeds refthing-server in-process; the webview
                     loads the app over HTTP from the embedded server itself
@@ -72,8 +82,9 @@ data/               local state (SQLite DB, uploads) — NEVER commit
 - `data/` holds local state (SQLite database, uploaded files). It is
   gitignored and must **never be committed**.
 - The root **`.cargo/config.toml` is machine-local (gitignored) and
-  required for linking on this box** — it has no MSVC toolchain, so all
-  linking goes through the shim in `backend/target/`. Do not commit it,
+  required for linking on this box** — Rust links through the shim in
+  `backend/target/`, set up when the box had no MSVC toolchain (the Build
+  Tools are installed now, and build only `vst-host/`). Do not commit it,
   and note that `cargo clean` deletes the shim. See
   `docs/prerequisites.md` → "No-MSVC machines".
 - Input is data: every press / double-click / key / drag modifier resolves
@@ -81,6 +92,15 @@ data/               local state (SQLite DB, uploads) — NEVER commit
   served at `GET /api/settings/bindings`). Never hard-code a button or key.
 - Items and notes share ONE `z_index` space (the canvas interleaves them).
   Item `metadata` updates are JSON merge patches — send only changed keys.
+- **Plugins run only in the host process** (`vst-host/`), never in the
+  server or the app. A plugin is named by the `uid` the host's own scan gave
+  it: board data never supplies a file path to load, and nothing under
+  `/api/vst` takes one. The host is optional — without it the app runs and
+  plugin cards say so (`services/vst.rs`, `SECURITY.md`). A plugin's
+  interface is always drawn by the plugin, in the host: the app paints the
+  host's pictures of it into the node, or has the host lay its window over
+  the node (`docs/architecture.md`) — it never draws a plugin's UI itself,
+  and a dropped `.vst3` is matched by file name, never read or ingested.
 - Browser tests must create their own boards; never clean up by deleting
   content on a board the test didn't create.
 - SQLite migrations live in **`backend/migrations/`** and run **embedded

@@ -7,6 +7,7 @@ use refthing_core::storage::BlobStore;
 
 use crate::events::hub::BroadcastHub;
 use crate::jobs::JobQueue;
+use crate::services::vst::Vst;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -21,4 +22,6 @@ pub struct AppState {
     /// Shared with the job workers; kept on the state so routes can offload
     /// image work to the same dedicated rayon pool.
     pub resize_pool: Arc<ResizePool>,
+    /// VST plugins: the host process and what it is running (Phase 12).
+    pub vst: Vst,
 }

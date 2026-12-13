@@ -106,6 +106,14 @@ button = "left"
 modifiers = ["alt"]
 target = "swatch"
 
+# Plugins: a drag from a port pulls a cable out of it (target "port" = a
+# plugin card's input or output, selected or not). Dropped on another
+# plugin it connects the two; an output's cable dropped on nothing is
+# unplugged.
+[actions.connect]
+button = "left"
+target = "port"
+
 # Double-clicks, by what is under the pointer.
 [double_click]
 note = "enter_note_edit"
@@ -117,6 +125,14 @@ media = "play_media"
 file = "open_file"
 # 3D models: orbit mode (drag turns the camera, wheel moves it in and out).
 model = "orbit_model"
+# Plugins: a plugin's editor needs no gesture — it is live in its node
+# whenever the pointer is on it. The double-click puts the camera on the
+# plugin: its whole node in view, as large as the window lets it be used,
+# until the camera is moved. Where it can't be used in place (a browser, a
+# turned node, a one-size plugin larger than the window) it opens in a
+# window of its own. The buttons bound to pan and drag_zoom above stay the
+# board's on a plugin's editor too.
+vst = "open_plugin"
 
 # Keyboard. "primary" = Ctrl/Cmd. "optional" keys may be held too (e.g.
 # Shift = larger nudge step).
@@ -187,7 +203,15 @@ modifiers = ["primary"]
 
 /** `space` and `z` are held keys (PointerEvent doesn't carry them). */
 export type Modifier = 'shift' | 'alt' | 'primary' | 'space' | 'z';
-export type PressTarget = 'item' | 'empty' | 'selection' | 'handle' | 'orbit' | 'model' | 'swatch';
+export type PressTarget =
+  | 'item'
+  | 'empty'
+  | 'selection'
+  | 'handle'
+  | 'orbit'
+  | 'model'
+  | 'swatch'
+  | 'port';
 export type PressAction =
   | 'pan'
   | 'drag_zoom'
@@ -203,7 +227,8 @@ export type PressAction =
   | 'orbit'
   | 'orbit_pan'
   | 'orbit_view'
-  | 'pull_color';
+  | 'pull_color'
+  | 'connect';
 export type KeyAction =
   | 'delete'
   | 'group'
@@ -221,7 +246,15 @@ export type KeyAction =
   | 'bold'
   | 'italic'
   | 'play_pause';
-export type DoubleClickTarget = 'note' | 'group' | 'item' | 'media' | 'model' | 'file' | 'empty';
+export type DoubleClickTarget =
+  | 'note'
+  | 'group'
+  | 'item'
+  | 'media'
+  | 'model'
+  | 'file'
+  | 'vst'
+  | 'empty';
 
 type PressBinding = {
   button: 'left' | 'middle' | 'right';

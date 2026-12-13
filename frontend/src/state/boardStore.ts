@@ -20,12 +20,12 @@ import {
   submitBatch,
   type Tag,
   updateBoardViewport,
-  updateNote,
   updateTag as updateTagApi,
 } from '@/api/client';
 import { CLIENT_ID } from '@/api/clientId';
 import { arrangeDrop, arrivalSize, type Camera, DROP_GAP } from './commands';
 import { applyBoardOps } from './history';
+import { keepReadyLevels } from './posterLevels';
 
 type BoardState = {
   boards: BoardSummary[];
@@ -59,7 +59,6 @@ type BoardState = {
   /** Put freshly ingested items and blobs into the open board's snapshot. */
   addIngested: (boardId: string, response: IngestResponse) => void;
   saveViewport: (viewportState: { x: number; y: number; zoom: number }) => Promise<void>;
-  saveDrawing: (noteId: string, strokes: Array<Array<{ x: number; y: number }>>) => Promise<void>;
   createTag: (name: string, color?: string | null) => Promise<Tag>;
   renameTag: (tagId: string, name: string) => Promise<Tag>;
   deleteTag: (tagId: string) => Promise<void>;
@@ -158,10 +157,20 @@ export const useBoardStore = create<BoardState>((set, get) => ({
       // taken mid-flight; re-apply them (client ops are absolute/idempotent)
       // or a refetch would visibly undo the user's last action.
       const pending = get().activeBoardId === activeBoardId ? (pendingOpsSource?.() ?? []) : [];
+      // Nor may it take back a poster the socket announced while it was on
+      // its way (two fetches overlap when a board opens).
+      const snapshot = keepReadyLevels(fetched, get().snapshot);
       get().applySnapshot(
-        pending.length > 0 ? applyBoardOps(fetched, pending, fetched.seq) : fetched,
+        pending.length > 0 ? applyBoardOps(snapshot, pending, snapshot.seq) : snapshot,
       );
       set({ loading: false });
+      // Posters announced before this board's items were known.
+      for (const item of snapshot.items) {
+        const early = earlyPosters.get(item.id);
+        if (!early) continue;
+        earlyPosters.delete(item.id);
+        get().markPosterReady(item.id, early.ready, early.rev);
+      }
     } catch (error: unknown) {
       set({
         loading: false,
@@ -343,13 +352,6 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     }
   },
 
-  async saveDrawing(noteId, strokes) {
-    const boardId = get().activeBoardId;
-    if (!boardId) return;
-    await updateNote(boardId, noteId, { content_json: { strokes } });
-    await get().openBoard(boardId);
-  },
-
   applySnapshot(snapshot) {
     set({ snapshot });
   },
@@ -381,12 +383,13 @@ export const useBoardStore = create<BoardState>((set, get) => ({
   markPosterReady(itemId, ready, rev) {
     set((state) => {
       const snapshot = state.snapshot;
-      if (!snapshot || ready.length === 0) return state;
-      const item = snapshot.items.find((candidate) => candidate.id === itemId);
+      if (ready.length === 0) return state;
+      const item = snapshot?.items.find((candidate) => candidate.id === itemId);
       const hash = item?.blob_hash;
-      if (!hash) {
-        // A poster can finish before its drop's upload response lands (the
-        // first file of several): keep it for when the item arrives.
+      if (!snapshot || !hash) {
+        // A poster can finish before its item is known here — before its
+        // drop's upload response lands (the first file of several), or
+        // before the board's own fetch does: keep it for when it arrives.
         earlyPosters.set(itemId, { ready, rev });
         return state;
       }

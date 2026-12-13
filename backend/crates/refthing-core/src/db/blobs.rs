@@ -52,8 +52,9 @@ pub async fn get(pool: &SqlitePool, hash: &str) -> Result<Option<Blob>, CoreErro
 
 /// Lists hashes nothing references anymore — the sweep set for blob GC
 /// (grace period and file deletion are the caller's concern). A blob is
-/// referenced by an item, or as a 3D model's texture from an item's
-/// metadata (`model.textures.<channel>`).
+/// referenced by an item, or from an item's metadata: as a 3D model's
+/// texture (`model.textures.<channel>`) or a VST plugin's saved state
+/// (`vst_state`).
 pub async fn unreferenced_hashes(pool: &SqlitePool) -> Result<Vec<String>, CoreError> {
     sqlx::query_scalar::<_, String>(
         "SELECT hash FROM blobs \
@@ -61,7 +62,10 @@ pub async fn unreferenced_hashes(pool: &SqlitePool) -> Result<Vec<String>, CoreE
            AND hash NOT IN ( \
                SELECT t.value FROM item_metadata m, \
                       json_each(m.json, '$.model.textures') t \
-               WHERE t.type = 'text')",
+               WHERE t.type = 'text') \
+           AND hash NOT IN ( \
+               SELECT json_extract(m.json, '$.vst_state') FROM item_metadata m \
+               WHERE json_type(m.json, '$.vst_state') = 'text')",
     )
     .fetch_all(pool)
     .await

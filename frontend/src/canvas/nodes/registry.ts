@@ -1,5 +1,6 @@
 import { PANEL_RADIUS, STRIP_RADIUS } from '@/color/wheelLayout';
 import { MIN_SCREEN_SIZE_PX } from '@/components/interactionConstants';
+import { vstUnit } from '@/vst/items';
 import { CardTextureSource } from './CardTextureSource';
 import { PaletteTextureSource, WheelTextureSource } from './ColorTextureSources';
 import { GifTextureSource } from './GifTextureSource';
@@ -10,6 +11,7 @@ import { PyramidTextureSource } from './PyramidTextureSource';
 import { SpriteRenderer } from './SpriteRenderer';
 import type { TextureSource } from './TextureSource';
 import type { CanvasNode, NodeCapabilities, NodeKind } from './types';
+import { VST_CARD_RADIUS, VstTextureSource } from './VstTextureSource';
 
 export type TextureSourceDeps = {
   onChange: () => void;
@@ -22,10 +24,15 @@ export type NodeKindRegistration = {
   textureSourceFactory: (deps: TextureSourceDeps) => TextureSource<CanvasNode> | TextureSource;
   defaults: { freeTransform: boolean; minSize: number };
   capabilities: NodeCapabilities;
-  /** A kind with its own rounded shape (the colour tools): the corner
+  /** A kind with its own rounded shape (the colour tools, plugins): the corner
    *  radius, world units, that its selection and hover outlines follow.
    *  Everything else is outlined square. */
-  outlineRadius?: (width: number, height: number) => number;
+  outlineRadius?: (width: number, height: number, node: OutlinedNode) => number;
+};
+
+/** What an outline's radius is read from. */
+type OutlinedNode = Pick<CanvasNode, 'kind' | 'width' | 'height'> & {
+  vst?: { view?: { w: number; h: number } | null };
 };
 
 const spriteCapabilities: NodeCapabilities = {
@@ -94,6 +101,17 @@ export const nodeKindRegistry = {
     capabilities: { ...spriteCapabilities, flippable: false, rotatable: false },
     outlineRadius: (width: number) => width * PANEL_RADIUS,
   },
+  // Plugins (VST): a card with ports — and, under it, the plugin's own
+  // editor — painted from the item, from what the plugin host says of it and
+  // from the host's pictures (ports: vst/items.ts, cables: BoardCanvas).
+  vst: {
+    rendererFactory: () => new SpriteRenderer(),
+    textureSourceFactory: () => new VstTextureSource(),
+    defaults: { freeTransform: false, minSize: MIN_SCREEN_SIZE_PX },
+    capabilities: { ...spriteCapabilities, flippable: false, rotatable: false },
+    outlineRadius: (_width: number, _height: number, node: OutlinedNode) =>
+      VST_CARD_RADIUS * vstUnit(node),
+  },
   file: {
     rendererFactory: () => new SpriteRenderer(),
     textureSourceFactory: () => new CardTextureSource(),
@@ -122,7 +140,7 @@ export const nodeKindRegistry = {
 
 /** The corner radius (world units) a node's outline follows: its own
  *  rounded shape for the colour tools, 0 (square) for everything else. */
-export function outlineRadius(node: Pick<CanvasNode, 'kind' | 'width' | 'height'>): number {
+export function outlineRadius(node: OutlinedNode): number {
   const kind: NodeKindRegistration = nodeKindRegistry[node.kind];
-  return kind.outlineRadius?.(node.width, node.height) ?? 0;
+  return kind.outlineRadius?.(node.width, node.height, node) ?? 0;
 }

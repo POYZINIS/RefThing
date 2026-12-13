@@ -1,6 +1,7 @@
 import type { BatchRequestOp, BoardSnapshot, Group, Item, Note } from '../api/client';
 import { MAX_ZOOM, MIN_ZOOM } from '../canvas/coordinates';
 import type { BoardNode, NodeChange } from '../canvas/nodes/types';
+import { retargetCable } from '../vst/items';
 
 /**
  * Board commands as pure functions: snapshot + selection → batch ops. Every
@@ -13,6 +14,31 @@ type Snapshot = Pick<BoardSnapshot, 'board' | 'items' | 'notes' | 'groups' | 'it
 type NewId = () => string;
 
 const opId: NewId = () => crypto.randomUUID();
+
+/**
+ * Copies of plugin items keep their cables: one cabled into a plugin copied
+ * with it follows the copy (`ids`: original → copy); otherwise it stays on
+ * the original while that is on this board (vst/items.ts `retargetCable`).
+ */
+function recable(
+  ops: BatchRequestOp[],
+  ids: ReadonlyMap<string, string>,
+  snapshot: Snapshot,
+): BatchRequestOp[] {
+  if (!ops.some((op) => op.kind === 'restore_item' && 'vst_to' in op.item.metadata)) return ops;
+  const onBoard = new Set(snapshot.items.map((item) => item.id));
+  return ops.map((op) =>
+    op.kind === 'restore_item'
+      ? {
+          ...op,
+          item: {
+            ...op.item,
+            metadata: retargetCable(op.item.metadata, ids, (id) => onBoard.has(id)),
+          },
+        }
+      : op,
+  );
+}
 
 /** Group-aware expansion: a grouped item brings its whole group (§6 RULE 1). */
 export function withGroupMates(snapshot: Snapshot, ids: readonly string[]): string[] {
@@ -203,12 +229,14 @@ export function duplicateOps(
   let z = topZ(snapshot);
   const ops: BatchRequestOp[] = [];
   const created: string[] = [];
+  const copies = new Map<string, string>();
   const items = snapshot.items.filter((item) => ids.includes(item.id));
   const notes = snapshot.notes.filter((note) => ids.includes(note.id));
   for (const source of [...items, ...notes].sort((a, b) => a.z_index - b.z_index)) {
     z += 1;
     const id = newId();
     created.push(id);
+    copies.set(source.id, id);
     const geometry = {
       id,
       x: source.x + offset,
@@ -230,7 +258,7 @@ export function duplicateOps(
       });
     }
   }
-  return { ops, ids: created };
+  return { ops: recable(ops, copies, snapshot), ids: created };
 }
 
 export type WorldRect = { left: number; top: number; right: number; bottom: number };
@@ -345,10 +373,12 @@ export function pasteOps(
   let z = topZ(snapshot);
   const ops: BatchRequestOp[] = [];
   const ids: string[] = [];
+  const copies = new Map<string, string>();
   for (const record of records) {
     z += 1;
     const id = newId();
     ids.push(id);
+    copies.set(record.id, id);
     const placed = {
       id,
       board_id: snapshot.board.id,
@@ -369,7 +399,7 @@ export function pasteOps(
       });
     }
   }
-  return { ops, ids };
+  return { ops: recable(ops, copies, snapshot), ids };
 }
 
 /** Gap between files dropped together (world px). */

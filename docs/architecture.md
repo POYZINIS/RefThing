@@ -17,8 +17,10 @@ RefThing/
 │       ├── ui/               # chrome primitives: icons, popover, motion, appearance
 │       ├── shell/            # desktop (Tauri) window bridge — inert in a browser
 │       ├── state/            # zustand stores
+│       ├── vst/              # plugin items: ports, cable rules, board gestures, editors in their nodes
 │       └── api/              # HTTP + WebSocket client for the backend
 ├── sidecar/                  # Node service for Node-only rendering (stub until Phase 11)
+├── vst-host/                 # C++ / JUCE helper program: loads VST3 plugins, plays them
 └── docs/
 ```
 
@@ -96,6 +98,114 @@ WebSocket (api/ws.ts) is receive-only: other clients' diffs and job events.
   and the live panel). `canvas/nodes/ColorTextureSources.ts` paints both
   kinds; `components/ColorWheelPanel.tsx` is the wheel's live controls
   (iro.js), shown only while it is the lone selection.
+- **Plugins (VST)** (Phase 12): a plugin is a blob-less `vst` item — a
+  header strip with ports over the plugin's own editor, cabled to another
+  plugin or left open to play to the audio device. Three parts:
+  - `vst-host/` — a small C++ program on JUCE (`juce_audio_processors` +
+    `juce_audio_devices`, nothing else) that scans the system's VST3
+    folders, loads plugins, runs the audio graph into the output device
+    (WASAPI) and opens each plugin's own editor (JUCE's generic controls for
+    a plugin without one). It is a separate process — a plugin that crashes
+    takes the host down, not RefThing — and speaks JSON lines over
+    stdin/stdout. Its README has the protocol.
+  - `refthing-server/src/services/vst_host.rs` starts and talks to that
+    process; `services/vst.rs` decides what it runs: one board at a time
+    (`PUT /api/vst/graph`), read from the database, at most the Settings
+    limit (≤ 10). It stores each plugin's state as a blob (`vst_state` in
+    the item's metadata), blames the plugin a crash happened in, and stops
+    restarting a host that keeps ending. Routes: `routes/vst.rs`.
+  - Frontend: `vst/items.ts` (pure: metadata, port geometry, cable rules,
+    the graph's signature), `canvas/nodes/VstTextureSource.ts` (the card),
+    cables in a `Graphics` layer of `BoardCanvas`, `state/vstStore.ts` (what
+    the host says), `vst/useVst.ts` (pulling a cable from a port, the
+    board menu's More Formats → VST3 entries, re-syncing the graph once the
+    batch queue has emptied). A cable is `vst_to` in the source's metadata
+    — an ordinary undoable op; the server and host follow the board, never
+    the other way round. More Formats is where the board menu keeps what a
+    board can hold beyond dropped files, a submenu per format
+    (`BoardContextMenu` nests to any depth); VST3 is the first.
+  - **The editor is in the node, and the plugin draws it.** A plugin's
+    editor is a window of the host's process, and stays one; the app shows
+    it two ways (`vst-host/src/EditorView.cpp`, `docs/api.md` → "A plugin's
+    editor, in its node"):
+    - *Pictured.* The host keeps the editor open but hidden by the
+      compositor (cloaked: still drawing, never seen or clickable) and
+      hands out pictures of it. `vst/frames.ts` polls
+      `GET /api/vst/nodes/{id}/frame` for the plugin nodes on screen, at the
+      width they are drawn; `VstTextureSource` paints the latest into the
+      node, so the editor pans, zooms and stacks like any item. The editor's
+      size (`vst_view`) sets the node's shape (`vst/items.ts` `vstFace`,
+      `vstBoxFor`).
+    - *Live* (desktop app): a plugin is used by pointing at it. There is
+      no mode to enter or leave. `vst/live.ts` gives every loaded plugin on
+      screen its place — where its editor is in its node, and how large
+      (`PUT …/place`) — and the **host** does the rest: sixty times a second
+      it looks where the pointer is, and the moment that is on the editor's
+      place, and the app's window is what is under it there, it uncloaks the
+      editor's own window over the node; when the pointer has left, it
+      cloaks it again. So the plugin gets the real mouse and keyboard, with
+      nothing of the app's in between, and everywhere else — the node's
+      header strip included — the board's controls are what they always are
+      (the header is the handle a plugin node is selected and dragged by).
+      A press on the editor is told to the page (`vst_editor`), which
+      selects the node as a click on any node would.
+      - The plugin is asked to draw its editor the size its node has on
+        screen (`EditorView::fit`: the scale a host tells a plugin for a
+        denser screen), so this works from half to three times its own
+        size. A plugin that keeps its own size — or draws in a web view,
+        which takes the size and goes on drawing at its own — is live at
+        100% only; anywhere else its header says "double-click to use".
+      - The double-click (bindings `open_plugin`) puts the camera on the
+        plugin: its whole node in the board's view, as large as it can be
+        used there (`vst/items.ts` `vstFocus` — the window's size, the
+        50–300% a plugin is asked for, the one size of a plugin that keeps
+        its own). That is a state, not one flight (`useVst.ts` `focus`):
+        the node is framed again when the window is resized
+        (`BoardCanvas` reports its own crop shift as `'window'`), when the
+        editor's size becomes known or changes, and when the node takes
+        that size. Every other move of the camera — `onViewportChange`
+        with any source but the focus's own flight — ends it, so the
+        board's camera controls are never fought. A plugin that can't be
+        used when framed (one size only, and the window is smaller) opens
+        in a window of its own instead.
+      - Two things on a shown editor stay the board's, or its camera would
+        be out of reach wherever a plugin covers the window: a press of a
+        button the bindings give to `pan` or `drag_zoom` (the page sends
+        them with the place, `board_buttons`), and a turn of the wheel the
+        plugin does nothing with. The host sees both before the plugin
+        does (a `WH_GETMESSAGE` hook on its own thread, where plugins'
+        windows live): for the press it cloaks the editor and posts the
+        press to the page's window under the pointer, which gets the rest
+        of the drag from the system itself. The wheel it lets the plugin
+        have, then looks 80 ms later at what the plugin made of it — a
+        parameter changed (`ChangeFlag::count`), or the editor looks
+        different round the pointer (`EditorView::look`) — and only if
+        neither, steps aside and posts those turns to the page. Where a
+        parameter did change is remembered as a control: the wheel there is
+        the plugin's at once. Editors drawn by a web view get their input
+        in another process, out of the hook's reach: there the plugin keeps
+        both.
+      - Never under a pointer that is standing still (the board was zoomed
+        or panned under it), never while a mouse button is down (a drag is
+        passing over), and not for a moment after a click. A button pressed
+        on the editor keeps it up however far the pointer goes (a knob being
+        turned), and so does a menu or list the plugin opened from it.
+      - The window is not part of the page, so the moment its place changes
+        (pan, zoom, drag, resize) the page takes the place back — the
+        picture is what shows — and gives it again when it has stood still.
+        It is clipped to the board and cut away wherever the page has
+        something over it (`vst/overlap.ts` samples `elementFromPoint`) or
+        the board another node (`BoardCanvas.nodesOver`).
+      - In the stack of windows it sits directly in front of the app's
+        window and belongs to it while it is up (`stackAbove`: the host is
+        not the program in use, so it may not raise a window — it puts its
+        own right behind whatever is in front of the app's).
+      - The place is a three-second lease the page renews; another board, a
+        reload or a stuck page end it. Rotated nodes are pictures. In a
+        browser there is no window to put it in: the double-click opens the
+        editor in a window of its own.
+  - A plugin file (`Name.vst3`) dropped on the board is not ingested: it
+    adds the installed plugin of that file name (`useVst.addFiles`).
 - **Board files** (`.ref`): the board archive + previews behind AES-128-CTR
   (`refthing-core/src/export/` — `crypt.rs`, `write_ref_file`,
   `import_ref_file`); linking, the background writer and opening by path
@@ -123,8 +233,10 @@ by CSS while a panel they opened is up or they hold keyboard focus). See
 `DESIGN.md`.
 
 - **Top left** — the board switcher (`components/BoardSwitcher.tsx`: list,
-  new, rename, delete, snapshots), Add files, the theme toggle, Settings
-  (`SettingsSheet.tsx`: appearance, scroll zoom speed, tags, shortcut
+  new, rename, delete, snapshots), Add files, the colour wheel button (it
+  brings the board's wheel; the theme is in Settings), Settings
+  (`SettingsSheet.tsx`: appearance, scroll zoom speed, audio — the output
+  device plugins play through and the plugin limit — tags, shortcut
   reference).
 - **Search** (`SearchBar.tsx`) has no fixed place: Search… in the canvas
   context menu (or Ctrl+F) opens it as a popover at that point. A filter

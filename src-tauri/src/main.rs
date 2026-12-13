@@ -85,6 +85,30 @@ fn board_file_arg(args: &[String]) -> Option<String> {
         .cloned()
 }
 
+/// A path a dev window was started with (an environment variable; see
+/// `server_config`). Never read by a release build.
+fn dev_folder(key: &str) -> Option<PathBuf> {
+    std::env::var_os(key)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// Where a dev window was told to open — `REFTHING_DEV_WINDOW=x,y,width,height`
+/// (logical pixels) — which also means: in the background, without taking the
+/// keyboard from whatever is in use. For trying the window itself on a
+/// computer someone is working at. Never read by a release build.
+fn dev_window_place() -> Option<[f64; 4]> {
+    if !cfg!(dev) {
+        return None;
+    }
+    let value = std::env::var("REFTHING_DEV_WINDOW").ok()?;
+    let numbers: Vec<f64> = value
+        .split(',')
+        .filter_map(|part| part.trim().parse().ok())
+        .collect();
+    <[f64; 4]>::try_from(numbers).ok()
+}
+
 fn server_config(app: &tauri::App) -> AppConfig {
     // Every board is kept as a .ref file, by default in Documents\RefThing
     // (created on first write; Settings → Board files changes it).
@@ -93,26 +117,68 @@ fn server_config(app: &tauri::App) -> AppConfig {
         .document_dir()
         .ok()
         .map(|documents| documents.join("RefThing"));
+    // The app's version (tauri.conf.json — what the updater compares), so
+    // `/api/health` reports it rather than the server crate's own.
+    let app_version = Some(app.package_info().version.to_string());
+    // The VST host (vst-host/): plugins run in that program, not in the app.
+    // When it isn't there (it is an optional part of a build), plugins are off.
+    let vst_host_name = if cfg!(windows) {
+        "refthing-vst-host.exe"
+    } else {
+        "refthing-vst-host"
+    };
     // `cfg!(dev)` is on for `tauri dev` builds (the CLI drops default
     // features) and off for release builds. (NOT `tauri::is_dev()` — that
     // only reflects the custom-protocol feature.)
     if cfg!(dev) {
-        // Dev shares the repo's working database; Vite serves the frontend.
+        // Dev shares the repo's working database; Vite serves the frontend;
+        // the host is the one scripts/build-vst-host.ps1 builds.
+        // `REFTHING_DATA_DIR` points a dev window at another folder (a
+        // throwaway one, to try the window itself and leave the working
+        // boards alone); its board files then go to `REFTHING_BOARDS_DIR`,
+        // else a folder inside it — never to Documents. Such a window can
+        // run beside the working one: `REFTHING_PORT` gives its server
+        // another port (and `REFTHING_DEV_URL` the Vite that talks to it),
+        // `REFTHING_VST_HOST` another build of the plugin host, and
+        // `REFTHING_DEV_WINDOW` opens it in the background at a given place
+        // (`dev_window_place`). A release build reads none of these.
+        let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let elsewhere = dev_folder("REFTHING_DATA_DIR");
+        let boards_dir = match &elsewhere {
+            Some(data_dir) => {
+                Some(dev_folder("REFTHING_BOARDS_DIR").unwrap_or_else(|| data_dir.join("boards")))
+            }
+            None => boards_dir,
+        };
+        let defaults = AppConfig::default();
+        let port = std::env::var("REFTHING_PORT")
+            .ok()
+            .and_then(|port| port.parse().ok())
+            .unwrap_or(defaults.port);
+        let vst_host = dev_folder("REFTHING_VST_HOST")
+            .unwrap_or_else(|| repo.join("vst-host/build").join(vst_host_name));
         AppConfig {
-            data_dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../data"),
+            data_dir: elsewhere.unwrap_or_else(|| repo.join("data")),
             boards_dir,
-            ..AppConfig::default()
+            app_version,
+            port,
+            vst_host: Some(vst_host),
+            ..defaults
         }
     } else {
         let data_dir = app
             .path()
             .app_data_dir()
             .unwrap_or_else(|_| PathBuf::from("data"));
-        let static_dir = app.path().resource_dir().ok().map(|dir| dir.join("dist"));
+        let resources = app.path().resource_dir().ok();
+        let static_dir = resources.as_ref().map(|dir| dir.join("dist"));
+        let vst_host = resources.map(|dir| dir.join(vst_host_name));
         AppConfig {
             static_dir,
             data_dir,
             boards_dir,
+            app_version,
+            vst_host,
             ..AppConfig::default()
         }
     }
@@ -138,10 +204,13 @@ fn main() {
     #[cfg(all(windows, refthing_link_shim))]
     crt_init::run();
 
-    tauri::Builder::default()
-        // First: a second launch (another .ref double-clicked) hands its
-        // file to this window and exits, instead of starting a second server.
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+    let mut builder = tauri::Builder::default();
+    // First: a second launch (another .ref double-clicked) hands its file to
+    // this window and exits, instead of starting a second server. (Not a dev
+    // window on a folder of its own — `REFTHING_DATA_DIR` — which is there
+    // to be tried beside the working one.)
+    if !(cfg!(dev) && dev_folder("REFTHING_DATA_DIR").is_some()) {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 if let Some(path) = board_file_arg(&args) {
                     window.emit("open-board-file", path).ok();
@@ -149,7 +218,9 @@ fn main() {
                 window.unminimize().ok();
                 window.set_focus().ok();
             }
-        }))
+        }));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         // Only the page's own requests open files; links aren't hijacked.
@@ -193,7 +264,10 @@ fn main() {
             // the frontend's relative /api, /blob and WebSocket URLs work
             // unchanged. Dev goes through the Vite dev server instead.
             let origin = if cfg!(dev) {
-                "http://localhost:5173".to_string()
+                std::env::var("REFTHING_DEV_URL")
+                    .ok()
+                    .filter(|url| !url.is_empty())
+                    .unwrap_or_else(|| "http://localhost:5173".to_string())
             } else {
                 format!("http://{addr}")
             };
@@ -231,7 +305,7 @@ fn main() {
                 url.query_pairs_mut().append_pair("open", &path);
             }
             let url = WebviewUrl::External(url);
-            WebviewWindowBuilder::new(app, "main", url)
+            let mut window = WebviewWindowBuilder::new(app, "main", url)
                 .title("RefThing")
                 .inner_size(1440.0, 900.0)
                 .min_inner_size(420.0, 320.0)
@@ -247,8 +321,14 @@ fn main() {
                 // Files dropped on the window reach the page as HTML drag and
                 // drop (the board places them where they land). Tauri's own
                 // drop handler would swallow them on Windows.
-                .disable_drag_drop_handler()
-                .build()?;
+                .disable_drag_drop_handler();
+            if let Some([x, y, width, height]) = dev_window_place() {
+                window = window
+                    .position(x, y)
+                    .inner_size(width, height)
+                    .focused(false);
+            }
+            window.build()?;
 
             Ok(())
         })

@@ -7,9 +7,10 @@
 //! the room ring buffer gets [`ServerMsg::Resync`] instead of a dropped
 //! socket.
 //!
-//! Client→server frames are JSON [`BatchRequest`] bodies, applied through the
-//! same [`item_service::apply_batch`] machinery as the REST batch endpoint.
-//! That machinery broadcasts the diff itself, so this module never broadcasts.
+//! The socket is receive-only. Writes go to `POST
+//! /api/boards/{id}/items/batch` — the one write path, whose response carries
+//! the new seq even when every op was rejected — and a data frame a client
+//! sends here is refused with an `error` frame, changing nothing.
 
 use std::sync::Arc;
 
@@ -25,15 +26,16 @@ use tokio_stream::wrappers::BroadcastStream;
 use tokio_stream::wrappers::errors::BroadcastStreamRecvError;
 use uuid::Uuid;
 
-use crate::dto::ops::BatchRequest;
 use crate::error::{AppError, AppResult};
 use crate::events::hub::ServerMsg;
-use crate::services::item_service;
 use crate::state::AppState;
 
-/// Frames produced off the broadcast path (hello, per-request errors) queue
-/// here so exactly one task ever writes the socket.
+/// Frames produced off the broadcast path (refusals) queue here so exactly
+/// one task ever writes the socket.
 const OUTBOUND_QUEUE: usize = 32;
+
+/// The answer to any data frame a client sends (see the module docs).
+const RECEIVE_ONLY: &str = r#"{"type":"error","code":"receive_only","message":"this socket only delivers changes; write with POST /api/boards/{id}/items/batch"}"#;
 
 pub fn router() -> Router<AppState> {
     Router::new().route("/api/boards/{id}/ws", get(ws_upgrade))
@@ -87,7 +89,7 @@ async fn handle_socket(
         sender,
     ));
 
-    read_inbound(&state, board_id, client_id, inbound, &out_tx).await;
+    read_inbound(board_id, client_id, inbound, &out_tx).await;
 
     // Client gone (or the read side errored): closing the channel ends the
     // outbound task, which drops the last sender half of the socket.
@@ -97,51 +99,35 @@ async fn handle_socket(
     }
 }
 
-/// Client→server frames: JSON [`BatchRequest`] bodies. Success is announced by
-/// the batch machinery's own broadcast; failures go back as an error frame.
+/// The read side only watches for the client leaving. A data frame is
+/// refused (the socket is receive-only) and the connection stays up.
 async fn read_inbound(
-    state: &AppState,
     board_id: Uuid,
     client_id: Uuid,
     mut inbound: SplitStream<WebSocket>,
     out_tx: &mpsc::Sender<Message>,
 ) {
     while let Some(frame) = inbound.next().await {
-        let result = match frame {
-            Ok(Message::Text(text)) => match serde_json::from_str::<BatchRequest>(&text) {
-                Ok(req) => item_service::apply_batch(state, board_id, req)
-                    .await
-                    .map(|_response| ()),
-                Err(error) => Err(AppError::BadRequest(format!(
-                    "invalid batch frame: {error}"
-                ))),
-            },
-            Ok(Message::Binary(_)) => Err(AppError::BadRequest(
-                "binary frames are not supported; send a JSON batch".to_string(),
-            )),
+        match frame {
+            Ok(Message::Text(_) | Message::Binary(_)) => {
+                tracing::debug!(%board_id, %client_id, "ws data frame refused (receive-only)");
+                if out_tx.send(Message::text(RECEIVE_ONLY)).await.is_err() {
+                    break; // socket already gone
+                }
+            }
             Ok(Message::Close(_)) => break,
             // axum answers pings automatically; pongs need no handling.
-            Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+            Ok(Message::Ping(_) | Message::Pong(_)) => {}
             Err(error) => {
                 tracing::debug!(%board_id, %client_id, %error, "ws receive error");
                 break;
-            }
-        };
-        if let Err(error) = result {
-            tracing::debug!(%board_id, %client_id, %error, "ws batch rejected");
-            if out_tx
-                .send(Message::text(error_frame(&error)))
-                .await
-                .is_err()
-            {
-                break; // socket already gone
             }
         }
     }
 }
 
 /// The only writer of the socket: hello first, then room traffic interleaved
-/// with queued local frames. A lagging receiver is told to resync (the socket
+/// with queued local frames (refusals). A lagging receiver is told to resync (the socket
 /// stays up); a dead room or a closed queue ends the task.
 async fn outbound_loop(
     state: AppState,
@@ -214,20 +200,4 @@ async fn current_seq(state: &AppState, board_id: Uuid) -> Option<i64> {
         .await
         .ok()??;
     sqlx::Row::try_get(&row, "seq").ok()
-}
-
-/// `{type:"error", code, message}` — mirrors the REST error envelope so the
-/// client has one error shape across transports. `Conflict` here is always a
-/// stale `base_seq`, so it carries the batch contract's `seq_conflict` code.
-fn error_frame(error: &AppError) -> String {
-    let code = match error {
-        AppError::NotFound(_) => "not_found",
-        AppError::Conflict(_) => "seq_conflict",
-        AppError::BadRequest(_) => "bad_request",
-        AppError::TooLarge => "too_large",
-        AppError::UnsupportedMedia(_) => "unsupported_media",
-        AppError::Unauthorized => "unauthorized",
-        AppError::Db(_) | AppError::Core(_) | AppError::Io(_) => "internal",
-    };
-    serde_json::json!({"type": "error", "code": code, "message": error.to_string()}).to_string()
 }

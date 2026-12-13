@@ -6,3 +6,6 @@ data/
 
 # Machine-local cargo config (no-MSVC link shim on this box)
 .cargo/
+
+# The VST host build folder (JUCE is downloaded into it).
+vst-host/build/

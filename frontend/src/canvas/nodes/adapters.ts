@@ -1,5 +1,6 @@
 import type { BlobInfo, Item, ItemPatch, Note } from '@/api/client';
 import { paletteColors, wheelState } from '@/color/items';
+import { VST_TYPE, vstInfo, vstTarget, vstView } from '@/vst/items';
 import { type Crop, FULL_CROP } from '../transform';
 import { cardDetail, itemKind, POSTER_LEVELS } from './itemKind';
 import { modelSettings } from './modelView';
@@ -11,6 +12,17 @@ import { type NodePatch, type NoteNode, nodeGeometry, type SpriteNode } from './
 export function itemToNode(item: Item, blob: BlobInfo | undefined, locked = false): SpriteNode {
   const kind = itemKind(item, blob);
   const hash = item.blob_hash ?? '';
+  // A plugin's card text is the plugin's own (also when shown as a file card).
+  const plugin = item.type === VST_TYPE ? vstInfo(item.metadata) : null;
+  const pluginText =
+    item.type === VST_TYPE
+      ? {
+          label: plugin?.name ?? 'Plugin',
+          detail: [plugin?.vendor, plugin?.instrument ? 'Instrument' : 'Effect']
+            .filter(Boolean)
+            .join(' · '),
+        }
+      : null;
   return {
     id: item.id,
     kind,
@@ -27,14 +39,24 @@ export function itemToNode(item: Item, blob: BlobInfo | undefined, locked = fals
     groupId: item.group_id,
     locked,
     blobHash: hash,
-    label: blob?.original_filename ?? hash.slice(0, 12),
-    detail: blob ? cardDetail(blob, item.metadata.duration) : '',
+    label: pluginText?.label ?? blob?.original_filename ?? hash.slice(0, 12),
+    detail: pluginText?.detail ?? (blob ? cardDetail(blob, item.metadata.duration) : ''),
     poster: !!blob && POSTER_LEVELS.some((level) => level in blob.levels),
     posterRev: blob?.levels.thumb?.rev ?? 0,
     capabilities: nodeKindRegistry[kind].capabilities,
     ...(kind === 'model' ? { model: modelSettings(item.metadata.model) } : {}),
     ...(kind === 'palette' ? { colors: paletteColors(item.metadata) } : {}),
     ...(kind === 'colorwheel' ? { wheel: wheelState(item.metadata) } : {}),
+    ...(kind === 'vst'
+      ? {
+          vst: {
+            uid: plugin?.uid ?? '',
+            instrument: plugin?.instrument ?? false,
+            to: vstTarget(item.metadata),
+            view: vstView(item.metadata),
+          },
+        }
+      : {}),
     ...nodeGeometry,
   };
 }

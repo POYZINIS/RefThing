@@ -20,6 +20,14 @@ pub struct AppConfig {
     /// the database, overrides it). `None` — plain servers, tests — keeps
     /// no board files unless one is asked for.
     pub boards_dir: Option<PathBuf>,
+    /// The version of the app this server runs inside (the desktop app
+    /// passes its own; `/api/health` reports it). `None` — a plain server —
+    /// reports the server crate's version.
+    pub app_version: Option<String>,
+    /// The VST host program (`refthing-vst-host`, built from `vst-host/`):
+    /// plugins run in it, not in the server. The desktop app passes the one
+    /// it ships with. `None` — plain servers, tests — means no plugins.
+    pub vst_host: Option<PathBuf>,
 }
 
 impl Default for AppConfig {
@@ -30,15 +38,16 @@ impl Default for AppConfig {
             data_dir: PathBuf::from(DEFAULT_DATA_DIR),
             static_dir: None,
             boards_dir: None,
+            app_version: None,
+            vst_host: None,
         }
     }
 }
 
 impl AppConfig {
     /// Builds a config from `REFTHING_HOST`, `REFTHING_PORT`,
-    /// `REFTHING_DATA_DIR`, `REFTHING_STATIC_DIR` and `REFTHING_BOARDS_DIR`
-    /// environment variables,
-    /// falling back to defaults.
+    /// `REFTHING_DATA_DIR`, `REFTHING_STATIC_DIR`, `REFTHING_BOARDS_DIR` and
+    /// `REFTHING_VST_HOST` environment variables, falling back to defaults.
     ///
     /// # Errors
     /// Returns [`CoreError::Config`] if `REFTHING_PORT` is not a valid `u16`.
@@ -71,6 +80,10 @@ impl AppConfig {
 
         if let Some(dir) = lookup("REFTHING_BOARDS_DIR").filter(|v| !v.is_empty()) {
             config.boards_dir = Some(PathBuf::from(dir));
+        }
+
+        if let Some(program) = lookup("REFTHING_VST_HOST").filter(|v| !v.is_empty()) {
+            config.vst_host = Some(PathBuf::from(program));
         }
 
         Ok(config)

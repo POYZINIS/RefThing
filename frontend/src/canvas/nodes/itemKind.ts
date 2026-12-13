@@ -4,8 +4,8 @@ import type { SpriteKind } from './types';
 
 /**
  * How an item draws. The item's `type` (set by the server's type handler)
- * picks the family; the blob refines it (image/gif animates). A media type
- * whose feature flag is off degrades to a plain file card.
+ * picks the family; the blob refines it (image/gif animates). A media or
+ * plugin type whose feature flag is off degrades to a plain file card.
  */
 export function itemKind(item: Pick<Item, 'type'>, blob: BlobInfo | undefined): SpriteKind {
   switch (item.type) {
@@ -21,6 +21,8 @@ export function itemKind(item: Pick<Item, 'type'>, blob: BlobInfo | undefined): 
       return 'palette';
     case 'colorwheel':
       return 'colorwheel';
+    case 'vst':
+      return features.vst ? 'vst' : 'file';
     default:
       return 'file';
   }

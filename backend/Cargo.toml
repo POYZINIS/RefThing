@@ -19,7 +19,7 @@ missing_errors_doc = "allow"
 [workspace.dependencies]
 tokio = { version = "1", features = ["full"] }
 axum = "0.8"
-tower-http = { version = "0.6", features = ["cors", "compression-full", "trace", "timeout", "fs"] }
+tower-http = { version = "0.6", features = ["compression-full", "trace", "timeout", "fs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde = { version = "1", features = ["derive"] }
@@ -37,6 +37,8 @@ sqlx = { version = "0.8.6", features = [
 uuid = { version = "1", features = ["v7", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 sha2 = "0.10"
+# Pictures of plugin editors arrive from the plugin host as base64 text.
+base64 = "0.22"
 # .ref board files: AES-128-CTR (hardware AES; random access for zip).
 aes = "0.8"
 ctr = "0.9"

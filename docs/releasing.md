@@ -44,9 +44,48 @@ Updates are signed with a private key that is **not** in the repo:
 - in the repo's Actions secrets: `TAURI_SIGNING_PRIVATE_KEY` (the key
   file's contents) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (empty).
 
+A local `npm run build:app` (and `RefThing.bat`) doesn't need the key: when
+`TAURI_SIGNING_PRIVATE_KEY` isn't in the environment, the app and installer
+are built without the update package (`src-tauri/tauri.unsigned.conf.json`)
+— fine to run, not something installed copies could update to. Set the
+variable to get a signed one locally.
+
 **Back the key up.** If it's lost, installed copies can never be updated
 again — they only accept updates signed by it (a new key means people
 reinstall by hand).
+
+## Plugins (VST)
+
+The plugin host (`vst-host/`, `refthing-vst-host.exe`) is **not in
+releases unless you turn it on**: set the repository variable
+`SHIP_VST_HOST` to `true` (Settings → Secrets and variables → Actions →
+Variables). The workflow then builds the host on the runner (it has the
+MSVC tools, CMake and Ninja; JUCE is downloaded during the build) and
+passes `--config src-tauri/tauri.vst.conf.json`, which bundles the exe
+beside the app. Without the variable the workflow does what it always did,
+and the installed app simply has no plugins.
+
+Before turning it on:
+
+- **Licence.** RefThing is MIT (`LICENSE`). The host is a separate program
+  built on JUCE, which is dual-licensed: AGPLv3, or a commercial JUCE
+  licence. The project holds no commercial one, so a release that carries
+  the host carries that one program under the **AGPLv3**: its licence file
+  (`refthing-vst-host.LICENSES.txt`, written by the host's build) goes in
+  the installer beside it, and its source must be public — this repository
+  at the release's tag (the release notes say so when the variable is set).
+  See `vst-host/README.md` → "Licence". Turn the variable off again
+  (`gh variable delete SHIP_VST_HOST`) and releases carry no JUCE code,
+  and no plugins.
+- **Untried.** The workflow's plugin steps were written without a runner to
+  try them on. A host that fails to build stops the job before the
+  installer is built; after the first release with the variable set, check
+  that the installed app has `refthing-vst-host.exe` beside it and that
+  Settings → Audio lists your output devices.
+
+A local `npm run build:app` builds and bundles the host whenever the C++
+toolchain is there (`REFTHING_NO_VST_HOST=1` leaves it out) — keep that in
+mind before handing a locally built installer to anyone.
 
 ## Not yet
 

@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { fetchBoardsFolder, setBoardsFolder, type Tag } from '@/api/client';
+import {
+  fetchBoardsFolder,
+  fetchVstAudio,
+  setBoardsFolder,
+  setVstAudio,
+  type Tag,
+  type VstAudio,
+} from '@/api/client';
 import { bindings, type KeyAction } from '@/canvas/bindings';
+import { features } from '@/features';
 import { chooseFolder, isDesktop } from '@/shell/desktop';
 import { canUpdate, useUpdates } from '@/shell/updater';
+import { useBoardStore } from '@/state/boardStore';
+import { useVstStore } from '@/state/vstStore';
 import { type ThemeMode, useAppearance, type WindowResizeMode } from '@/ui/appearance';
 import { Icon } from '@/ui/Icon';
 import { enter } from '@/ui/motion';
@@ -232,6 +242,8 @@ export function SettingsSheet({ tags, onRenameTag, onDeleteTag, onClose }: Setti
           </p>
         </section>
 
+        {features.vst && <AudioSection />}
+
         {isDesktop && <BoardFilesSection />}
 
         {canUpdate() && <UpdatesSection />}
@@ -345,6 +357,149 @@ export function SettingsSheet({ tags, onRenameTag, onDeleteTag, onClose }: Setti
         </section>
       </div>
     </dialog>
+  );
+}
+
+/** A plugin-limit change is applied this long after the slider last moved
+ *  (each step may load or unload plugins). */
+const LIMIT_SETTLE_MS = 450;
+
+/** Settings → Audio: where plugins (VST) play, and how many may run. */
+function AudioSection() {
+  const [audio, setAudio] = useState<VstAudio | null>(null);
+  const [limit, setLimit] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const limitTimer = useRef<number | null>(null);
+  useEffect(() => {
+    let alive = true;
+    fetchVstAudio()
+      .then((result) => {
+        if (alive) setAudio(result);
+      })
+      .catch((reason: unknown) => {
+        if (alive)
+          setError(reason instanceof Error ? reason.message : 'Audio settings unreachable');
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  // A limit still waiting for the slider to settle is applied on the way out.
+  const applyLimit = useRef<(() => void) | null>(null);
+  useEffect(
+    () => () => {
+      if (limitTimer.current !== null) {
+        window.clearTimeout(limitTimer.current);
+        applyLimit.current?.();
+      }
+    },
+    [],
+  );
+
+  const change = async (patch: { output?: string | null; limit?: number }) => {
+    setError(null);
+    try {
+      const next = await setVstAudio(patch);
+      setAudio(next);
+      if (patch.limit !== undefined) {
+        // The open board's plugins are loaded (or let go) to the new limit.
+        useVstStore.getState().setLimit(next.limit);
+        const board = useBoardStore.getState().snapshot;
+        if (board?.items.some((item) => item.type === 'vst')) {
+          await useVstStore.getState().sync(board.board.id);
+        }
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'That setting wasn’t saved');
+    }
+  };
+  const slideLimit = (value: number) => {
+    setLimit(value);
+    if (limitTimer.current !== null) window.clearTimeout(limitTimer.current);
+    applyLimit.current = () => {
+      limitTimer.current = null;
+      applyLimit.current = null;
+      void change({ limit: value });
+    };
+    limitTimer.current = window.setTimeout(() => applyLimit.current?.(), LIMIT_SETTLE_MS);
+  };
+
+  if (audio && !audio.available) {
+    return (
+      <section className="sheet-section" aria-labelledby="settings-audio">
+        <h3 id="settings-audio">Audio</h3>
+        <p className="setting-hint">
+          Plugins (VST3) need RefThing’s plugin host, which this build doesn’t have. Plugin cards
+          stay on their boards and load where it does.
+        </p>
+      </section>
+    );
+  }
+  const outputs = audio?.outputs ?? [];
+  const chosen = audio?.output ?? '';
+  const shownLimit = limit ?? audio?.limit ?? 10;
+  const device = audio?.device;
+  return (
+    <section className="sheet-section" aria-labelledby="settings-audio">
+      <h3 id="settings-audio">Audio</h3>
+      <div className="setting-row">
+        <label htmlFor="settings-audio-output">Output device</label>
+        <select
+          id="settings-audio-output"
+          className="select"
+          disabled={!audio}
+          value={chosen}
+          onChange={(event) => void change({ output: event.target.value || null })}
+        >
+          <option value="">System default</option>
+          {/* The chosen device stays listed while it's unplugged. */}
+          {chosen && !outputs.includes(chosen) && (
+            <option value={chosen}>{chosen} (not connected)</option>
+          )}
+          {outputs.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </div>
+      <p className="setting-hint" role="status">
+        {!audio
+          ? 'Looking for audio devices…'
+          : device
+            ? `Playing through ${device.name} · ${Math.round(device.sample_rate / 100) / 10} kHz · ${device.buffer_size} samples.`
+            : 'Plugins play here: whatever isn’t cabled into another plugin goes to this device. It’s opened while a plugin is loaded.'}
+      </p>
+      <div className="setting-row">
+        <label htmlFor="settings-plugin-limit">Plugins at once</label>
+        <span className="range-row">
+          <input
+            id="settings-plugin-limit"
+            type="range"
+            min={1}
+            max={audio?.max_limit ?? 10}
+            step={1}
+            disabled={!audio}
+            value={shownLimit}
+            onChange={(event) => slideLimit(Number(event.target.value))}
+          />
+          <output htmlFor="settings-plugin-limit">{shownLimit}</output>
+        </span>
+      </div>
+      <p className="setting-hint">
+        Plugins can be heavy, so at most {audio?.max_limit ?? 10} ever run at once; lower it on a
+        slower machine. A board with more keeps them all — the newest wait as cards until there is
+        room.
+        {audio && audio.midi_inputs.length > 0
+          ? ` MIDI in: ${audio.midi_inputs.join(', ')}.`
+          : ' Connect a MIDI keyboard to play instruments.'}
+      </p>
+      {(error ?? audio?.device_error) && (
+        <p className="setting-hint error" role="alert">
+          {error ?? audio?.device_error}
+        </p>
+      )}
+    </section>
   );
 }
 

@@ -1,0 +1,37 @@
+refthing-vst-host - RefThing's plugin host
+==========================================
+
+This program is a separate helper that RefThing starts when a board has VST3
+plugins on it. RefThing itself - the app, its server and its page - is
+MIT-licensed and contains none of the code described here: the two are
+separate programs that exchange lines of text over a pipe, and RefThing runs
+without this one.
+
+This program is built from RefThing's own host sources (the vst-host folder
+of RefThing's repository, MIT-licensed) and from the JUCE framework, which is
+used here under the GNU Affero General Public License, version 3. This
+program as a whole is therefore distributed under the GNU AGPL, version 3:
+you may use, study, share and change it under that licence. Its full text is
+the last part of this file.
+
+Source code
+-----------
+The complete corresponding source is public:
+
+  RefThing, with this host (folder vst-host):
+      https://github.com/POYZINIS/RefThing
+      (the tag of the version you have installed)
+  JUCE @JUCE_TAG@:
+      https://github.com/juce-framework/JUCE
+
+How to build it is in vst-host/README.md ("npm run build:vst").
+
+This program comes with NO WARRANTY, to the extent permitted by law; see
+sections 15 and 16 of the licence.
+
+VST is a registered trademark of Steinberg Media Technologies GmbH.
+This software is based in part on the work of the Independent JPEG Group.
+
+What follows: the licence of JUCE, then the licences of the third-party code
+compiled into this program, each as its authors publish it, then the GNU
+Affero General Public License.

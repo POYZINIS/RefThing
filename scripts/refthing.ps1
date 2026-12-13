@@ -53,7 +53,9 @@ $exe = Join-Path $root 'src-tauri\target\release\refthing-app.exe'
 $sources = @(
     'frontend\src', 'frontend\index.html', 'frontend\package.json', 'frontend\vite.config.ts',
     'backend\crates', 'backend\migrations', 'backend\Cargo.toml', 'backend\Cargo.lock',
-    'src-tauri\src', 'src-tauri\Cargo.toml', 'src-tauri\tauri.conf.json', 'src-tauri\icons'
+    'src-tauri\src', 'src-tauri\Cargo.toml', 'src-tauri\tauri.conf.json', 'src-tauri\icons',
+    # The plugin host ships beside the app when this machine can build it.
+    'vst-host\src', 'vst-host\CMakeLists.txt', 'src-tauri\tauri.vst.conf.json', 'src-tauri\tauri.unsigned.conf.json'
 ) | ForEach-Object { Join-Path $root $_ } | Where-Object { Test-Path $_ }
 
 # Recurse into directories only: Windows PowerShell's -Recurse on a FILE path

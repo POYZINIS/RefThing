@@ -1,5 +1,6 @@
-//! Batch operation protocol shared verbatim by REST (`POST
-//! /api/boards/{id}/items/batch`) and client→server WS messages.
+//! Batch operation protocol: the body of `POST
+//! /api/boards/{id}/items/batch` (the one write path) and, op for op, what
+//! the server→client WS diffs and the event log carry.
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -132,7 +133,7 @@ impl BatchOp {
     }
 }
 
-/// Batch request body (REST) / client→server WS payload. One seq bump per
+/// Batch request body (REST; the WebSocket is receive-only). One seq bump per
 /// batch, not per op. `base_seq` mismatches get a 409 and the client refetches
 /// `/changes?since=` and rebases.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

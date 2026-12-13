@@ -14,10 +14,10 @@ const MAX_LABEL_LINES = 2;
 // Board content, so one fixed face in both themes (like a note's paper): the
 // dark blue-slate of the palette, readable on either workspace.
 export const CARD_BG = '#262c38';
-const CARD_BORDER = '#454c48';
-const CARD_TEXT = '#e2e8e2';
-const CARD_MUTED = '#a3ada5';
-const CARD_ACCENT = '#8fb4ec';
+export const CARD_BORDER = '#454c48';
+export const CARD_TEXT = '#e2e8e2';
+export const CARD_MUTED = '#a3ada5';
+export const CARD_ACCENT = '#8fb4ec';
 
 const font = (px: number, weight = 400) => `${weight} ${px}px ${NOTE_FONT_FAMILY}`;
 
@@ -30,7 +30,7 @@ function cardGlyph(node: SpriteNode): string | null {
 
 /** A single line's width, measured by pretext (every card string is laid
  *  out by pretext, like note text — never by the canvas's own measuring). */
-const measureText = (text: string, fontSpec: string) =>
+export const measureText = (text: string, fontSpec: string) =>
   measureNaturalWidth(prepareWithSegments(text, fontSpec));
 
 /** `text` on one line within `width`: as is, or cut and ellipsized. */

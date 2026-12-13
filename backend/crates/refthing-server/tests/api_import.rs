@@ -42,7 +42,7 @@ async fn spawn_app() -> TestApp {
         port: 0,
         data_dir: data_dir.clone(),
         static_dir: None,
-        boards_dir: None,
+        ..AppConfig::default()
     };
     let pools = db::connect(&data_dir.join("refthing.db"))
         .await
@@ -70,6 +70,7 @@ async fn spawn_app() -> TestApp {
         jobs: job_queue,
         hub,
         resize_pool,
+        vst: refthing_server::services::vst::Vst::disabled(),
     };
     let app = refthing_server::router::build_router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")

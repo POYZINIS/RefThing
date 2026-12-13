@@ -17,6 +17,8 @@ pub mod search;
 pub mod snapshots;
 pub mod tag_service;
 pub mod views;
+pub mod vst;
+pub mod vst_host;
 
 use chrono::{DateTime, Utc};
 use refthing_core::models;

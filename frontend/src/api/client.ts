@@ -1,4 +1,5 @@
 import { CLIENT_ID } from '@/api/clientId';
+import type { VstNodeStatus } from '@/vst/items';
 export interface HealthStatus {
   status: string;
   version: string;
@@ -279,26 +280,6 @@ export function fetchBoard(boardId: string): Promise<BoardSnapshot> {
   return request<BoardSnapshot>(`/api/boards/${boardId}`);
 }
 
-export function updateNote(
-  boardId: string,
-  noteId: string,
-  patch: {
-    content_json?: unknown;
-    x?: number;
-    y?: number;
-    width?: number;
-    height?: number;
-    rotation?: number;
-    z_index?: number;
-  },
-): Promise<{ note: Note }> {
-  return request<{ note: Note }>(`/api/boards/${boardId}/notes/${noteId}`, {
-    method: 'PATCH',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(patch),
-  });
-}
-
 export function renameBoard(boardId: string, name: string): Promise<Board> {
   return request<{ board: Board }>(`/api/boards/${boardId}`, {
     method: 'PATCH',
@@ -459,13 +440,261 @@ export function fetchChanges(boardId: string, since: number): Promise<ChangesRes
   return request<ChangesResponse>(`/api/boards/${boardId}/changes?since=${since}`);
 }
 
+// ------------------------------------------------------------- plugins (VST)
+
+/** An installed plugin, as the plugin host's scan found it. */
+export interface VstPlugin {
+  /** The scan's id for it (what a plugin item stores; never a path). */
+  uid: string;
+  name: string;
+  vendor: string;
+  version: string;
+  category: string;
+  instrument: boolean;
+  /** The name of the file it is in (`Vital.vst3`) — never where that is. */
+  file?: string;
+}
+
+export interface VstPluginList {
+  /** False: this server has no plugin host, so plugins are off. */
+  available: boolean;
+  plugins: VstPlugin[];
+  /** Plugin files a scan gave up on (they crashed it). */
+  skipped: string[];
+  /** The plugin folders have been looked through at least once. */
+  scanned: boolean;
+  limit: number;
+  max_limit: number;
+}
+
+export interface VstDevice {
+  name: string;
+  sample_rate: number;
+  buffer_size: number;
+}
+
+export interface VstAudio {
+  available: boolean;
+  /** Output devices by name. */
+  outputs: string[];
+  /** The chosen one; null: the system's default. */
+  output: string | null;
+  /** The device open right now (none while no plugin is loaded). */
+  device: VstDevice | null;
+  device_error?: string | null;
+  midi_inputs: string[];
+  limit: number;
+  max_limit: number;
+}
+
+export type VstHostState = 'running' | 'idle' | 'stopped' | 'unavailable';
+
+export interface VstGraph {
+  board_id: string | null;
+  host: VstHostState;
+  nodes: VstNodeStatus[];
+  device: VstDevice | null;
+  device_error?: string;
+  error?: string;
+  limit: number;
+}
+
+/** The installed plugins, as last scanned. */
+export function fetchVstPlugins(): Promise<VstPluginList> {
+  return request<VstPluginList>('/api/vst');
+}
+
+/** Look through the system's plugin folders again (takes as long as the
+ *  plugins take to answer). */
+export function scanVstPlugins(): Promise<VstPluginList> {
+  return request<VstPluginList>('/api/vst/scan', { method: 'POST' });
+}
+
+export function fetchVstAudio(): Promise<VstAudio> {
+  return request<VstAudio>('/api/vst/audio');
+}
+
+/** Change the output device (`null`: the system's default) and/or how many
+ *  plugins may run. Only what is named changes. */
+export function setVstAudio(patch: { output?: string | null; limit?: number }): Promise<VstAudio> {
+  return request<VstAudio>('/api/vst/audio', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+  });
+}
+
+/** Make the host run this board's plugins, cabled as the board says (and
+ *  no others). `reload`: a plugin to try again though it failed or crashed;
+ *  `restart`: start the host again though it keeps stopping. */
+export function syncVstGraph(body: {
+  board_id: string | null;
+  reload?: string;
+  restart?: boolean;
+}): Promise<VstGraph> {
+  return request<VstGraph>('/api/vst/graph', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+/** Open a loaded plugin's window. `generic`: ours stands in for its own. */
+export function openVstEditor(itemId: string): Promise<{ generic: boolean }> {
+  return request<{ generic: boolean }>(`/api/vst/nodes/${itemId}/editor`, { method: 'POST' });
+}
+
+export function closeVstEditor(itemId: string): Promise<void> {
+  return request<void>(`/api/vst/nodes/${itemId}/editor`, { method: 'DELETE' });
+}
+
+/** Play a short note into every loaded instrument (to hear the chain). */
+export function playVstNote(): Promise<void> {
+  return request<void>('/api/vst/note', { method: 'POST' });
+}
+
+/** A plugin's own editor, as the host shows it: its size in logical pixels
+ *  (what its node takes at 100%), and physical pixels to one of them. */
+export interface VstEditor {
+  w: number;
+  h: number;
+  scale: number;
+  /** How much larger than its own size the plugin is drawing it now (to
+   *  match its node on screen). */
+  zoom: number;
+  /** The plugin draws its editor at its own size only. */
+  fixed: boolean;
+  /** The host's plain controls stand in for an editor the plugin lacks. */
+  generic: boolean;
+  /** It has a place in the app's window (see `placeVstEditor`)… */
+  placed: boolean;
+  /** …and is there right now: the pointer is on it. */
+  shown: boolean;
+}
+
+/** What asking for a picture of a plugin's editor gave. */
+export type VstFrameAnswer = {
+  /** Null: the editor is in a window of its own, or isn't known yet. */
+  editor: VstEditor | null;
+  windowed: boolean;
+  /** A new picture (JPEG) and its tag; absent when the one named by `tag`
+   *  still stands, or when there is none to give yet. */
+  picture?: { blob: Blob; tag: string };
+};
+
+function editorOf(header: string | null): { editor: VstEditor | null; windowed: boolean } {
+  try {
+    const value = JSON.parse(header ?? 'null') as Partial<VstEditor> & { windowed?: boolean };
+    if (value?.windowed === true) return { editor: null, windowed: true };
+    const { w, h, scale, zoom } = value ?? {};
+    if (typeof w === 'number' && typeof h === 'number' && w > 0 && h > 0) {
+      return {
+        editor: {
+          w,
+          h,
+          scale: typeof scale === 'number' && scale > 0 ? scale : 1,
+          zoom: typeof zoom === 'number' && zoom > 0 ? zoom : 1,
+          fixed: value.fixed === true,
+          generic: value.generic === true,
+          placed: value.placed === true,
+          shown: value.shown === true,
+        },
+        windowed: false,
+      };
+    }
+  } catch {
+    // Not ours: nothing known.
+  }
+  return { editor: null, windowed: false };
+}
+
+/**
+ * A picture of a plugin's editor as it draws itself now, `width` physical
+ * px across at most. `tag` names the picture already held: it isn't sent
+ * again. Rejects when the plugin isn't loaded.
+ */
+export async function fetchVstFrame(
+  itemId: string,
+  width: number,
+  tag: string | null,
+  signal?: AbortSignal,
+): Promise<VstFrameAnswer> {
+  const response = await fetch(`/api/vst/nodes/${itemId}/frame?width=${Math.round(width)}`, {
+    cache: 'no-store',
+    headers: tag ? { 'If-None-Match': tag } : undefined,
+    signal,
+  });
+  if (!response.ok && response.status !== 304) {
+    throw new ApiError(`${response.status} ${response.statusText}`, response.status, null);
+  }
+  const answer: VstFrameAnswer = editorOf(response.headers.get('x-vst-editor'));
+  const newTag = response.headers.get('etag');
+  if (response.status === 200 && newTag) {
+    answer.picture = { blob: await response.blob(), tag: newTag };
+  }
+  return answer;
+}
+
+/** Where a plugin's editor goes in the app's window: physical px from the
+ *  page's top-left corner; rectangles are `[x, y, width, height]`. */
+export type VstPlacement = {
+  x: number;
+  y: number;
+  /** How large its node shows it: the plugin draws it that size. */
+  width: number;
+  height: number;
+  /** The part of the page it may cover. */
+  visible: [number, number, number, number];
+  /** Parts of that the app keeps for itself (chrome and nodes lying over it). */
+  holes: [number, number, number, number][];
+  /** The mouse buttons that are the board's even on the editor (bit 0 the
+   *  left, 1 the middle, 2 the right): the host hands a press of one to the
+   *  page, never to the plugin. */
+  board_buttons: number;
+};
+
+/** What the host made of a placement. */
+export type VstPlaced = {
+  /** It has its place: the host shows it there while the pointer is on it. */
+  placed: boolean;
+  /** It is in a window of its own. */
+  windowed: boolean;
+  /** The plugin was asked for that size and hasn't answered: ask again. */
+  pending?: boolean;
+  /** The plugin draws its editor at its own size only. */
+  fixed?: boolean;
+  /** The plugin host is an older one, which can't do this. */
+  unsupported?: boolean;
+};
+
+/** Give a plugin's own editor its place over its node in the app's window:
+ *  the host shows it there — live — whenever the pointer is over it.
+ *  `placed: false`: it can't be (no window, nothing of it would show, or
+ *  the plugin won't draw it that size). */
+export function placeVstEditor(itemId: string, at: VstPlacement): Promise<VstPlaced> {
+  return request(`/api/vst/nodes/${itemId}/place`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(at),
+  });
+}
+
+/** Take a plugin's editor out of the app's window again. */
+export function parkVstEditor(itemId: string): Promise<void> {
+  return request<void>(`/api/vst/nodes/${itemId}/place`, { method: 'DELETE', keepalive: true });
+}
+
 export type BoardSocketEvent =
   | { type: 'hello'; board_id: string; seq: number; server_time: number }
   | { type: 'diff'; board_id: string; seq: number; origin: string | null; ops: BatchOp[] }
   | { type: 'resync'; seq: number }
   | { type: 'job'; kind: string; payload: unknown }
+  /** The server's answer to a frame sent on this socket (it is receive-only,
+   *  so this client never causes one). */
   | { type: 'error'; code: string; message: string };
 
+/** The board's live stream. Receive-only: writes go through `submitBatch`
+ *  (BatchQueue), and the server refuses any frame sent here. */
 export class BoardSocket {
   private readonly socket: WebSocket;
 
@@ -486,14 +715,6 @@ export class BoardSocket {
         // Ignore malformed server frames; the REST snapshot remains authoritative.
       }
     });
-  }
-
-  send(requestBody: BatchRequest): boolean {
-    if (this.socket.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify(requestBody));
-      return true;
-    }
-    return false;
   }
 
   close(): void {

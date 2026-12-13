@@ -15,6 +15,9 @@ export type BoardSyncOptions = {
   clientId: string;
   /** Called when a pyramid job finished so the canvas can retry higher levels. */
   onPosterReady?: () => void;
+  /** Every other `job` message (the plugin host's: `vst_host_stopped`,
+   *  `vst_editor_closed`), for whoever knows what it means. */
+  onJob?: (kind: string, payload: unknown) => void;
 };
 
 /**
@@ -32,12 +35,14 @@ export type BoardSyncOptions = {
 export class BoardSync {
   private readonly clientId: string;
   private readonly onPosterReady?: () => void;
+  private readonly onJob?: (kind: string, payload: unknown) => void;
   private readonly socket: BoardSocket;
   private catchingUp = false;
 
   constructor(options: BoardSyncOptions) {
     this.clientId = options.clientId;
     this.onPosterReady = options.onPosterReady;
+    this.onJob = options.onJob;
     const since = useBoardStore.getState().snapshot?.seq ?? 0;
     this.socket = new BoardSocket(options.boardId, since, options.clientId, (event) => {
       void this.handle(event);
@@ -90,16 +95,15 @@ export class BoardSync {
             );
           }
           this.onPosterReady?.();
+        } else {
+          this.onJob?.(event.kind, event.payload);
         }
         break;
       }
-      case 'error': {
-        // A rejected frame (e.g. stale base_seq) means our optimistic state
-        // may have diverged; the REST snapshot is authoritative.
-        const boardId = store.activeBoardId;
-        if (boardId) await store.openBoard(boardId);
+      case 'error':
+        // Only ever an answer to a frame sent on the socket, and this
+        // client sends none.
         break;
-      }
     }
   }
 

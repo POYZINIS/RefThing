@@ -16,6 +16,7 @@
 //! | `ws`      | `/api/boards/{id}/ws`         | none (timeout would kill the socket)     |
 //! | `blobs`   | `/blob/{hash}/{level}`        | none (no compression on media bytes)     |
 //! | `originals` | `/api/blobs/{hash}/open-copy` | none (copying a big file takes a while) |
+//! | `vst`     | `/api/vst...`                 | none (a scan or a slow plugin takes a while) |
 //!
 //! axum 0.8 path syntax is `/{id}` (NOT `/:id`).
 
@@ -33,4 +34,5 @@ pub mod settings;
 pub mod snapshots;
 pub mod tags;
 pub mod views;
+pub mod vst;
 pub mod ws;

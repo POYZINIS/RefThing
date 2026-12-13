@@ -7,7 +7,8 @@
 //!   `UPDATE ... WHERE id = (SELECT ...) RETURNING`, so N workers never take
 //!   the same job.
 //! - Failure with `attempts < MAX_ATTEMPTS` re-pends with exponential backoff
-//!   (`run_after = now + 2^attempts s`); otherwise the job is `failed`.
+//!   (`run_after = now + 2^attempts s`); otherwise the job is `failed`. An
+//!   idle worker wakes by itself when the earliest backoff runs out.
 //! - [`JobQueue::recover_running`] resets `running → pending` at startup
 //!   (crash recovery). All handlers must be idempotent.
 //!
@@ -35,6 +36,9 @@ use crate::events::hub::BroadcastHub;
 pub const MAX_ATTEMPTS: i64 = 3;
 
 const DB_ERROR_BACKOFF: Duration = Duration::from_secs(1);
+
+/// The shortest an idle worker sleeps before looking for work again.
+const MIN_IDLE: Duration = Duration::from_millis(20);
 
 /// Everything a handler needs. Clone-cheap (Arc/pool handles).
 #[derive(Clone)]
@@ -175,8 +179,10 @@ impl JobQueue {
             match self.execute_next(ctx).await {
                 Ok(true) => {} // drain: re-check immediately
                 Ok(false) => {
-                    // Permit semantics make this race-free against notify().
-                    self.notify.notified().await;
+                    if let Err(error) = self.idle().await {
+                        tracing::error!(%error, "job worker error");
+                        tokio::time::sleep(DB_ERROR_BACKOFF).await;
+                    }
                 }
                 Err(error) => {
                     tracing::error!(%error, "job worker error");
@@ -184,6 +190,39 @@ impl JobQueue {
                 }
             }
         }
+    }
+
+    /// Sleeps until there may be work: a job was enqueued (a notify), or the
+    /// earliest job waiting out its retry backoff has become claimable.
+    /// Nothing announces the second — without the timer a failed job would
+    /// sit until some unrelated job happened to be enqueued.
+    async fn idle(&self) -> Result<(), sqlx::Error> {
+        // Permit semantics make this race-free against notify(): a notify
+        // sent while the query below runs is kept for `notified()`.
+        let Some(delay) = self.next_pending_delay().await? else {
+            self.notify.notified().await;
+            return Ok(());
+        };
+        tokio::select! {
+            () = self.notify.notified() => {}
+            () = tokio::time::sleep(delay) => {}
+        }
+        Ok(())
+    }
+
+    /// How long until the earliest pending job is claimable; `None` when
+    /// nothing is pending.
+    async fn next_pending_delay(&self) -> Result<Option<Duration>, sqlx::Error> {
+        let next: Option<i64> =
+            sqlx::query_scalar("SELECT MIN(run_after) FROM jobs WHERE status = 'pending'")
+                .fetch_one(&self.write)
+                .await?;
+        Ok(next.map(|run_after| {
+            let wait = run_after - chrono::Utc::now().timestamp_millis();
+            // Never zero: a job enqueued this instant is claimed on the next
+            // pass, and a clock that stepped back can't spin the worker.
+            Duration::from_millis(u64::try_from(wait).unwrap_or(0)).max(MIN_IDLE)
+        }))
     }
 
     /// Claims and runs one job, if any is claimable. Returns `false` when the
@@ -429,6 +468,47 @@ mod tests {
                 assert_eq!(status, "failed");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn idle_workers_wake_for_a_job_waiting_out_its_backoff() {
+        let (_dir, pools) = temp_write_pool().await;
+        let queue = JobQueue::new(pools.write.clone());
+        let calls = Arc::new(AtomicUsize::new(0));
+        queue.register(
+            "ok",
+            OkHandler {
+                calls: calls.clone(),
+            },
+        );
+
+        // A job as `retry_or_fail` leaves one: pending, claimable shortly.
+        // Nothing is enqueued after it, so nothing notifies the workers.
+        let run_after = chrono::Utc::now().timestamp_millis() + 300;
+        let row = sqlx::query(
+            "INSERT INTO jobs (kind, payload_json, run_after) VALUES ('ok', '{}', ?) RETURNING id",
+        )
+        .bind(run_after)
+        .fetch_one(&pools.write)
+        .await
+        .expect("insert backed-off job");
+        let id: i64 = row.try_get("id").expect("id");
+
+        queue.spawn_workers(&test_context(&pools), 2);
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while job_row(&pools.read, id).await.0 != "done" {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the backed-off job was never retried"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "claimed exactly once");
+        assert!(
+            chrono::Utc::now().timestamp_millis() >= run_after,
+            "not before its backoff ran out"
+        );
     }
 
     #[tokio::test]

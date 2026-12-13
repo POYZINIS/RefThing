@@ -10,9 +10,12 @@ This documents the API as **implemented** in `backend/crates/refthing-server`
   startup-scoped token and an HttpOnly `refthing_session` cookie. Clients may
   also send `Authorization: Bearer <token>`. Requests without credentials are
   accepted as the local desktop user; supplied invalid credentials return 401.
-- Middleware (`src/router.rs`): CORS is permissive. The JSON API
-  (`/api/boards`, `/api/tags`, `/api/health`, …) gets response compression and
-  a **30 s request timeout**. Ingest, WebSocket, and blob routes get neither.
+- Local only (`src/local_only.rs`): a request with a foreign `Origin` or
+  `Host` is refused with 403, and no CORS headers are ever sent. See
+  `SECURITY.md`.
+- Middleware (`src/router.rs`): the JSON API (`/api/boards`, `/api/tags`,
+  `/api/health`, …) gets response compression and a **30 s request timeout**.
+  Ingest, WebSocket, blob and plugin (`/api/vst`) routes get neither.
 
 ## Error envelope
 
@@ -175,7 +178,8 @@ work.
 
 ### Batch (`POST /api/boards/{id}/items/batch`)
 
-Request (`BatchRequest`, also the client→server WS frame shape):
+Request (`BatchRequest`). This is the one write path for board ops — the
+WebSocket is receive-only:
 
 ```json
 {
@@ -384,10 +388,137 @@ Successful `full` responses carry:
 The `X-Derivative: pending` header exists so the frontend can fall back to
 `full` without probing.
 
+### Plugins (VST) — `/api/vst`
+
+Plugins run in a separate helper program (`vst-host/`, see its README),
+started when a board has plugins to play. A server without the helper
+answers `available: false` and loads nothing. No request timeout: a scan,
+or a slow plugin opening, takes as long as it takes. Nothing here takes a
+file path — a plugin is named by the `uid` the host's scan gave it, a graph
+by its board.
+
+| Method | Path | Body | Success |
+|:-------|:-----|:-----|:--------|
+| GET    | `/api/vst` | — | 200 `{ available, plugins: [{uid, name, vendor, version, category, instrument, file}], skipped: [file name], scanned, limit, max_limit }` (`file`: the plugin file's name, never its folder — how a dropped `Name.vst3` is matched to an installed plugin) |
+| POST   | `/api/vst/scan` | — | 200, the same shape, after looking through the system's VST3 folders again |
+| GET    | `/api/vst/audio` | — | 200 `{ available, outputs: [name], output, device: {name, sample_rate, buffer_size, peak} \| null, device_error?, midi_inputs, limit, max_limit }` |
+| PUT    | `/api/vst/audio` | `{ "output"?: name \| null, "limit"?: 1–10 }` | 200, as GET. Only what is named changes; `output: null` is the system default; 400 on a limit out of range |
+| PUT    | `/api/vst/graph` | `{ "board_id": uuid \| null, "reload"?: item id, "restart"?: bool }` | 200 `GraphStatus` |
+| POST   | `/api/vst/note` | — | 204: a short middle C into the loaded instruments |
+| GET    | `/api/vst/nodes/{item_id}/frame` | `?width=<px>`, `If-None-Match` | 200 `image/jpeg` — a picture of the plugin's editor as it is drawing itself now; 304 when it is still the picture the `ETag` names; 204 when there is none yet (the editor has only just opened) or it is in a window of its own. See below |
+| PUT    | `/api/vst/nodes/{item_id}/place` | `{ "x", "y", "width", "height", "visible": [x, y, w, h], "holes"?: [[x, y, w, h]] }` | 200 `{ placed, windowed, pending, shown, w, h, scale, zoom, fixed, generic }` — the editor has its place over the app's page, and is there whenever the pointer is on it. See below |
+| DELETE | `/api/vst/nodes/{item_id}/place` | — | 204: the editor is out of the app's window again |
+| POST   | `/api/vst/nodes/{item_id}/editor` | — | 200 `{ generic }` — the plugin's editor is shown in a window of its own (`generic`: the host's plain controls stand in for a plugin without one) |
+| DELETE | `/api/vst/nodes/{item_id}/editor` | — | 204 |
+
+**`PUT /api/vst/graph`** makes the host run that board's plugins — its
+items of type `vst`, cabled as their metadata says (`docs/data-model.md`) —
+and only those; `null` unloads everything. One board plays at a time. The
+server reads the board from its own database, so a client sends this after
+its batch has landed, and again whenever the board's plugins or cables
+change. `GraphStatus`:
+
+```json
+{
+  "board_id": "…",
+  "host": "running",
+  "nodes": [
+    { "id": "<item id>", "status": "loaded", "name": "Vital", "instrument": true,
+      "inputs": 0, "outputs": 2, "editor": true, "open": false }
+  ],
+  "device": { "name": "Speakers", "sample_rate": 48000, "buffer_size": 480, "peak": 0.0 },
+  "limit": 10
+}
+```
+
+(`peak` is the loudest sample played since the device was last asked about,
+0–1 — enough to tell that sound is coming out.)
+
+- `host`: `running`; `idle` (nothing to play, so none was started);
+  `stopped` (it keeps ending by itself — three times in a minute — and is
+  not started again until asked with `restart` or `reload`; `error` says
+  so); `unavailable` (no helper program, or it would not start).
+- A node's `status`: `loaded`; `missing` (that plugin isn't installed
+  here); `failed` (it would not open; `error` may say why); `over_limit`
+  (more plugins than the limit — the newest items wait); `crashed` (the host
+  ended while opening it; skipped until `reload` names its item); `stopped`
+  / `unavailable` (the host's state).
+- Whatever isn't cabled into another loaded plugin plays to the audio
+  device (`device`; `device_error` when it would not open).
+- The limit is Settings' (`PUT /api/vst/audio`), never above `max_limit`
+  (10).
+
+Host commands refused or failed come back as **409** `conflict` with the
+host's message (for instance opening the window of a plugin that isn't
+loaded).
+
+A plugin's own settings are saved by the server, not by clients: the host
+hands back the plugin's state a few seconds after it last changed (and when
+its window closes or it is unloaded); the server stores it as a blob and
+merges `vst_state` into the item's metadata — an ordinary `diff` to every
+client.
+
+**A plugin's editor, in its node.** The plugin draws its own editor, in the
+host's process; the app shows it two ways.
+
+- **Pictured** — `GET …/frame`. The host keeps the editor open out of
+  sight and hands over a JPEG of it. `width` asks for it no wider than that
+  (the node is small on screen); `ETag` is a fingerprint of the picture, so
+  a client polling with `If-None-Match` gets 304 until the editor changes.
+  Every answer (200, 204, 304) carries the header `X-Vst-Editor`, JSON:
+  `{ "w", "h", "scale", "zoom", "fixed", "generic", "placed", "shown" }` —
+  the editor's own size in logical pixels, physical pixels per logical one
+  on the screen it is on, how many times that size the plugin is drawing it
+  now, whether the plugin draws it at its own size only, whether the host's
+  plain controls stand in for an editor the plugin doesn't have, whether it
+  has a place in the app (below) and is up there now — or
+  `{ "windowed": true }` while it is in a window of its own. The client
+  keeps `w`/`h` on the item (`vst_view`, `docs/data-model.md`) and sizes
+  the node to it. An editor nobody has asked about for 20 s is closed again.
+- **Live** — `PUT …/place`, in the desktop app only. The editor is given
+  its place over the app's page: its top-left corner at `x`, `y`, `width`
+  by `height` across (1–8192 each, else 400), to be seen only inside
+  `visible` and not in any of the `holes` (what the page has over it:
+  menus, toasts, other nodes) — all physical pixels from the page's
+  top-left corner. From then on the *host* watches the pointer: the moment
+  it is over that place, and over the app, the editor's own window is laid
+  there; when the pointer has left, it is taken away again. The page never
+  shows or hides it, and no click or key passes through the app on its way
+  to the plugin.
+  - `board_buttons` (optional, 0–7; more is 400): the mouse buttons that
+    stay the board's on the editor — bit 0 the left, 1 the middle, 2 the
+    right. The page sends the ones its bindings give to panning and
+    drag-zooming. A press of one on the editor takes the editor away and
+    reaches the page as a press there; so does a turn of the wheel the
+    plugin does nothing with (`vst-host/README.md`, "What stays the
+    board's").
+  - The plugin is asked to draw its editor `width` wide — as a host asks
+    for a denser screen — between half and three times its own size.
+    `pending: true` (and `placed: false`): asked, not that size yet; send
+    the placement again shortly. `fixed: true`: this plugin draws at its
+    own size only (it kept it, or it draws in a web view), and has a place
+    only when `width`/`height` are that size.
+  - `placed: false` also when nothing of it would show, the app's window is
+    minimised, there is no app window (a browser client), or it is
+    `windowed`. `unsupported: true`: the host is an older one that can't do
+    this; don't ask again.
+  - `shown`: it is up right now. Changes come as `vst_editor` jobs (below).
+  - The window it goes over is always the server's own process's: the
+    request can't name one. A placement lasts three seconds unless it is
+    sent again — a page that is reloaded or stuck never leaves an editor
+    over the app — and `DELETE …/place` ends it at once. At most 64 holes
+    (400).
+
 ## WebSocket — `GET /api/boards/{id}/ws`
 
 Query params: `client_id={uuid}` (required), `since={seq}` (optional). 404 on
 unknown board. No timeout, no compression.
+
+**Receive-only.** The socket delivers changes; it never takes them. Writes
+go to `POST /api/boards/{id}/items/batch`, whose response carries the new
+seq even when every op was rejected. Any text or binary frame a client
+sends is answered with an `error` frame (`code: "receive_only"`) and changes
+nothing; the connection stays up.
 
 `since` is the client's event-log cursor; it is only **traced** server-side —
 gaps between `since` and the hello seq are **not** replayed over the socket.
@@ -405,7 +536,7 @@ All are JSON text frames, tagged by `type` (snake_case):
 | `diff`   | `{board_id, seq, origin, ops: [BatchOp]}`  | A committed mutation                                           |
 | `resync` | `{seq}`                                    | This receiver lagged past the 256-message room ring buffer     |
 | `job`    | `{kind, payload}`                          | Background job progress, including `poster_ready`               |
-| `error`  | `{code, message}`                          | A client→server frame was rejected (per-request, not fatal)    |
+| `error`  | `{code, message}`                          | A frame the client sent was refused (`receive_only`; not fatal) |
 
 - **`diff` / echo suppression:** `origin` is the mutating client's
   `client_id` (or `null` for server-attributed REST writes). A client whose
@@ -425,34 +556,33 @@ All are JSON text frames, tagged by `type` (snake_case):
   `poster_ready` after derivative rows and files are ready; `levels` names
   every ready level. (Clients also accept the older `sizes: [64, 256, 1024]`
   shape.)
-- **`error`:** mirrors the REST envelope (`code` ∈ `not_found`,
-  `seq_conflict`, `bad_request`, `too_large`, `unsupported_media`,
-  `internal`). A stale `base_seq` over WS arrives as `seq_conflict`, same as
-  REST.
+- **`job` kinds from the plugin host** (sent to the board whose plugins are
+  playing): `vst_host_stopped` `{ "plugin": "<uid>" | null }` — the host
+  ended by itself; `plugin` is the one it was opening, now left out until
+  reloaded; `vst_editor_closed` `{ "item_id" }` — the user closed a
+  plugin's window; and `vst_editor` `{ "item_id", "state", "button" }` — what
+  the pointer did to an editor that has a place in the app: `state` is
+  `shown` (it came onto it: the editor is up), `hidden` (it left: the
+  editor is gone, and a fresh picture is worth asking for) or `pressed`
+  (a mouse button went down on it; `button` 0 left, 1 middle, 2 right, else
+  `null`). See "Plugins (VST)".
+- **`error`:** the REST envelope's shape. The only one sent today is
+  `receive_only`, the answer to any frame a client sends.
 
 ### Client → server frames
 
-Text frames carrying a JSON **`BatchRequest`** — the exact same shape as
-`POST …/items/batch`:
+None. The socket is receive-only: a text or binary frame is answered with an
+`error` frame (`code: "receive_only"`) and changes nothing. Ping/pong is
+handled automatically by axum.
 
-```json
-{ "base_seq": 42, "client_id": "c1", "ops": [ …BatchOp… ] }
-```
-
-Frames run through the same `apply_batch` machinery as REST: success is
-announced by the machinery's own broadcast `diff` (no separate ack); failure
-comes back as an `error` frame.
-
-The bundled frontend does **not** write over the socket: its `BatchQueue`
-posts one REST batch at a time with the seq returned by the previous one. On
-`seq_conflict` it refetches and resends the same ops (they are absolute, so
-they rebase cleanly; up to 3 tries), and any refetch re-applies ops still in
-flight so the screen never shows a write being undone.
-Pipelining several batches against the same `base_seq` gets every one after
-the first rejected as `seq_conflict`, and an all-rejected batch broadcasts
-no diff, so a WS writer can't tell when to send next. Malformed JSON → `bad_request` error frame;
-**binary frames are rejected** (`bad_request`). Ping/pong is handled
-automatically by axum.
+Writes go through REST. The bundled frontend's `BatchQueue` posts one batch
+at a time with the seq returned by the previous one. On `seq_conflict` it
+refetches and resends the same ops (they are absolute, so they rebase
+cleanly; up to 3 tries), and any refetch re-applies ops still in flight so
+the screen never shows a write being undone. (Pipelining several batches
+against the same `base_seq` gets every one after the first rejected as
+`seq_conflict`, and an all-rejected batch broadcasts no diff — which is why
+the REST response, not the socket, is what a writer waits for.)
 
 ## Phase 4+
 

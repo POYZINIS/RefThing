@@ -10,6 +10,7 @@ export type NodeKind =
   | 'file'
   | 'palette'
   | 'colorwheel'
+  | 'vst'
   | 'note';
 
 /** Kinds backed by an item + blob (everything but notes). */
@@ -76,6 +77,15 @@ export interface SpriteNode extends BoardNode {
   readonly colors?: string[];
   /** The colour wheel: its picker state and saved palettes. */
   readonly wheel?: WheelState;
+  /** Plugins: which one (item metadata `vst`), the plugin item its output
+   *  is cabled to (`vst_to`) and the size of its own editor, once known
+   *  (`vst_view`: the node is then a strip over that editor). */
+  readonly vst?: {
+    uid: string;
+    instrument: boolean;
+    to: string | null;
+    view: { w: number; h: number } | null;
+  };
 }
 
 /** A note: painted by the NoteTextureSource from its text (pretext layout). */

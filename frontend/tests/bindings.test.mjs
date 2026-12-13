@@ -113,3 +113,25 @@ key = "u"
   );
   assert.deepEqual([...heldModifiers(ev({ ctrlKey: true }))], ['primary']);
 });
+
+test('a plugin port pulls a cable, and is rebindable like any press', () => {
+  assert.equal(resolvePress(0, mods(), 'port', defaults), 'connect');
+  // Held keys that mean something else keep meaning it on a port.
+  assert.equal(resolvePress(0, mods('z'), 'port', defaults), 'drag_zoom');
+  assert.equal(resolvePress(1, mods(), 'port', defaults), 'pan');
+  assert.equal(resolvePress(0, mods('shift'), 'port', defaults), null, 'left to the card');
+  assert.equal(defaults.doubleClick.vst, 'open_plugin');
+  const custom = loadBindings(`
+[actions.connect]
+button = "left"
+modifiers = ["alt"]
+target = "port"
+
+[double_click]
+vst = "zoom_to_item"
+`);
+  assert.equal(resolvePress(0, mods(), 'port', custom), null);
+  assert.equal(resolvePress(0, mods('alt'), 'port', custom), 'connect');
+  assert.equal(custom.doubleClick.vst, 'zoom_to_item');
+  assert.equal(custom.doubleClick.note, 'enter_note_edit', 'untouched entries remain');
+});

@@ -32,13 +32,37 @@ are set, `null` deletes a key, all other keys are kept — so a client never
 wipes pipeline data.
 | `tags` / `item_tags` | Case-insensitive unique tag names (`UNIQUE COLLATE NOCASE`) plus the many-to-many join table. |
 | `blobs` | One row per unique file content, keyed by its SHA-256 hex hash: original filename, sniffed MIME, byte size, pixel dimensions. Content-addressing gives dedup for free. |
-| `app_settings` | Key → value settings the server needs (migration 0011); `boards_folder` is Settings → Board files. |
+| `app_settings` | Key → value settings the server needs (migration 0011); `boards_folder` is Settings → Board files; `vst_output` (the audio device plugins play through; absent = the system default) and `vst_limit` (how many plugins may be loaded, 1–10) are Settings → Audio. |
 | `board_files` | A board linked to a `.ref` file on disk (migration 0010): the path (unique, case-insensitive), the change token the file last got, its size / mtime as written, and the last write error. See "`.ref` board files" below. |
 
 Key indexes: `items(board_id, z_index)` is the hot paint-order scan;
 partial indexes on `items(group_id)` and `items(blob_id)` serve group
 lookups and the blob refcount/GC sweep; `item_tags(tag_id)` serves the
 "all items with tag X" filter.
+
+## Plugin items (`type = vst`)
+
+A plugin on a board is an item with no blob of its own (like `palette` and
+`colorwheel`, created with a `restore_item` op). Everything is in its
+metadata:
+
+| Key | Written by | Meaning |
+|:----|:-----------|:--------|
+| `vst` | the client, once, when the card is added | `{ uid, name, vendor, instrument }` — which plugin this is. `uid` is the name the host's scan gave it (letters, digits, `-`, `_`), **never a file path**; `name` / `vendor` / `instrument` are kept so the card still reads right on a machine without that plugin. |
+| `vst_to` | the client (an ordinary, undoable op) | The id of the `vst` item this plugin's sound goes into, or absent: it plays to the audio device. One cable per output; a cable that would close a loop is refused by the client, and the host leaves one unconnected should the data ever hold it. |
+| `vst_state` | **the server only** | SHA-256 of a blob (MIME `application/x-refthing-vst-state`) holding the plugin's own saved state, as the plugin wrote it. Merged in a few seconds after the plugin's settings last changed. |
+| `vst_view` | the client (not an undo step), when the host says how large the plugin's editor is | `{ w, h }` — the editor's size in logical pixels (1–8192 each). With it the item is drawn as a 40 px header strip over the editor, and its box keeps that shape (`w` × `40 + h`, at any scale); without it the item is the plain 220 × 84 card. Kept so the node has its shape before the plugin has loaded, and on a machine without it. |
+
+Which plugins are loaded, which editors are open and which audio device is
+in use are not board data — they are the running host's, asked for with
+`PUT /api/vst/graph` (`docs/api.md`). The pictures of a plugin's editor
+shown in its node are not stored anywhere.
+
+A plugin **file** (`Name.vst3`) dropped on a board is not stored either: the
+client adds a `vst` item for the installed plugin whose file has that name
+(`GET /api/vst` → `file`), and says so when none is installed. A `.vst3`
+that an older RefThing kept as a `file` item stays one; its menu loads the
+plugin of that name the same way.
 
 ## Deliberate deviations from the product-plan sketch
 
@@ -76,6 +100,8 @@ data/
 │   └── ab/cd/abcdef0123…     # sha256[0..2]/sha256[2..4]/full-64-hex, no extension
 ├── deriv/                    # Phase 3 pyramid levels (regenerable; excluded from export)
 ├── opened/<hash16>/<name>    # named copies the desktop opens in the default app (scratch)
+├── vst/                      # the plugin host's own folder: plugins.xml (its last scan),
+│   └── state/                #   and plugin states waiting for the server to store them
 └── tmp/<uuidv7>.part         # ingest scratch
 ```
 
@@ -94,10 +120,17 @@ data/
 - **Dedup is free:** identical content hashes to the same path and the
   same `blobs` row, no matter how many items or boards reference it.
 - **GC:** delete blobs whose hash nothing references — no item
-  (`items.blob_id`) and no 3D model's texture (a hash string under
-  `item_metadata.json` → `$.model.textures`, read with `json_each`) —
-  after a grace period. The zip export collects the same two sets. Never inline-delete on item removal — undo and
-  snapshots come later.
+  (`items.blob_id`), no 3D model's texture (a hash string under
+  `item_metadata.json` → `$.model.textures`, read with `json_each`) and no
+  plugin's saved state (`$.vst_state`) — after a grace period. The zip
+  export collects the same three sets. Never inline-delete on item removal —
+  undo and snapshots come later.
+- **Plugin states pile up by design, then get swept.** Every change to a
+  plugin's settings stores a new state blob and repoints `vst_state`; the
+  old one stays, since an undo may bring an item back with it and a
+  snapshot may still name it. At startup the
+  server drops state blobs (by their MIME) that no item and no board
+  snapshot names any more (`services/vst.rs` `forget_unused_states`).
 
 ## Phase 11 promotion rule
 

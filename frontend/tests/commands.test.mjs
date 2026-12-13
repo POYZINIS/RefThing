@@ -300,3 +300,44 @@ test('duplicate offset is screen px: divided by the zoom', async () => {
   const { ops } = duplicateOps(snapshot, ['a'], newId, 1, 0.05);
   assert.equal(ops[0].item.x, 100 + DUPLICATE_OFFSET / 0.05);
 });
+
+test('copies of plugins keep their cables', () => {
+  const plugin = (id, z, to) =>
+    item(id, z, {
+      type: 'vst',
+      blob_hash: null,
+      metadata: { vst: { uid: `VST3-${id}` }, ...(to ? { vst_to: to } : {}) },
+    });
+  // synth → echo → verb
+  const snapshot = board({
+    items: [plugin('synth', 0, 'echo'), plugin('echo', 1, 'verb'), plugin('verb', 2, null)],
+    notes: [],
+  });
+  const target = (ops, uid) =>
+    ops.find((op) => op.item.metadata.vst.uid === uid).item.metadata.vst_to;
+  const idOf = (ops, uid) => ops.find((op) => op.item.metadata.vst.uid === uid).item.id;
+
+  // Duplicated together: the copy of the synth feeds the copy of the echo,
+  // whose own target wasn't copied — it stays on the original reverb.
+  const pair = duplicateOps(snapshot, ['synth', 'echo'], newId, 5).ops;
+  assert.equal(target(pair, 'VST3-synth'), idOf(pair, 'VST3-echo'));
+  assert.equal(target(pair, 'VST3-echo'), 'verb');
+  roundTrip(snapshot, pair);
+
+  // Pasted into another board: a cable to a plugin left behind is dropped.
+  const other = board({ board: { id: 'other' }, items: [], notes: [] });
+  const pasted = pasteOps(
+    other,
+    copySelection(snapshot, ['synth', 'echo']),
+    { x: 0, y: 0 },
+    newId,
+  ).ops;
+  assert.equal(target(pasted, 'VST3-synth'), idOf(pasted, 'VST3-echo'));
+  assert.ok(
+    !('vst_to' in pasted.find((op) => op.item.metadata.vst.uid === 'VST3-echo').item.metadata),
+  );
+
+  // Nothing with a cable: the ops are untouched.
+  const plain = duplicateOps(board(), ['a'], newId, 5).ops;
+  assert.deepEqual(plain[0].item.metadata, {});
+});

@@ -56,7 +56,7 @@ async fn spawn_app() -> TestApp {
         port: 0,
         data_dir: dir.path().to_path_buf(),
         static_dir: None,
-        boards_dir: None,
+        ..AppConfig::default()
     };
     let pools = db::connect(&dir.path().join("refthing.db"))
         .await
@@ -84,6 +84,7 @@ async fn spawn_app() -> TestApp {
         jobs,
         hub,
         resize_pool,
+        vst: refthing_server::services::vst::Vst::disabled(),
     };
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -186,6 +187,19 @@ fn move_batch(base_seq: i64, client_id: &str, item_id: Uuid) -> Value {
     })
 }
 
+/// Commits a batch the way every client does: over REST.
+async fn post_batch(app: &TestApp, board_id: Uuid, batch: &Value) -> reqwest::Response {
+    reqwest::Client::new()
+        .post(format!(
+            "{}/api/boards/{board_id}/items/batch",
+            app.base_url
+        ))
+        .json(batch)
+        .send()
+        .await
+        .expect("batch request")
+}
+
 // ---------------------------------------------------------------------------
 // WebSocket tests
 // ---------------------------------------------------------------------------
@@ -216,17 +230,13 @@ async fn hello_seq_reflects_committed_batches() {
     let board_id = create_board(&app, "ws board").await;
     let item_id = create_item(&app, board_id).await;
 
-    // Commit one batch over WS, then reconnect: the new hello must show seq 1.
+    // Commit one batch, then reconnect: the new hello must show seq 1.
     let mut first = ws_connect(&app, board_id, Uuid::now_v7()).await;
     recv_hello(&mut first).await;
-    first
-        .send(tungstenite::Message::text(
-            move_batch(0, "first-client", item_id).to_string(),
-        ))
-        .await
-        .expect("send batch");
-    // The batch machinery broadcasts the diff back to the room (echo
-    // suppression is client-side), so the sender sees its own diff.
+    let response = post_batch(&app, board_id, &move_batch(0, "first-client", item_id)).await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    // The batch machinery broadcasts the diff to the whole room (echo
+    // suppression is client-side), so the sender's socket sees it too.
     match recv_server_msg(&mut first).await {
         ServerMsg::Diff { seq, .. } => assert_eq!(seq, 1),
         other => panic!("expected diff, got {other:?}"),
@@ -251,15 +261,7 @@ async fn rest_batch_reaches_all_ws_clients_in_room() {
     recv_hello(&mut client_a).await;
     recv_hello(&mut client_b).await;
 
-    let response = reqwest::Client::new()
-        .post(format!(
-            "{}/api/boards/{board_id}/items/batch",
-            app.base_url
-        ))
-        .json(&move_batch(0, "rest-client", item_id))
-        .send()
-        .await
-        .expect("batch request");
+    let response = post_batch(&app, board_id, &move_batch(0, "rest-client", item_id)).await;
     assert_eq!(response.status(), reqwest::StatusCode::OK);
     let body: Value = response.json().await.expect("batch response json");
     let seq = body["seq"].as_i64().expect("seq in batch response");
@@ -283,82 +285,51 @@ async fn rest_batch_reaches_all_ws_clients_in_room() {
     }
 }
 
+/// The socket is receive-only: REST is the one write path. A batch a client
+/// sends over it — however well-formed — is refused and changes nothing.
 #[tokio::test]
-async fn ws_batch_is_applied_and_broadcast_to_the_room() {
+async fn frames_from_a_client_are_refused_and_change_nothing() {
     let app = spawn_app().await;
     let board_id = create_board(&app, "ws board").await;
     let item_id = create_item(&app, board_id).await;
 
     let mut sender = ws_connect(&app, board_id, Uuid::now_v7()).await;
-    let mut watcher = ws_connect(&app, board_id, Uuid::now_v7()).await;
     recv_hello(&mut sender).await;
-    recv_hello(&mut watcher).await;
 
-    sender
-        .send(tungstenite::Message::text(
-            move_batch(0, "ws-sender", item_id).to_string(),
-        ))
-        .await
-        .expect("send batch");
-
-    // Both the watcher and the sender itself receive the committed diff.
-    for (name, socket) in [("watcher", &mut watcher), ("sender", &mut sender)] {
-        match recv_server_msg(socket).await {
-            ServerMsg::Diff {
-                seq, origin, ops, ..
-            } => {
-                assert_eq!(seq, 1, "client {name}");
-                assert_eq!(origin.as_deref(), Some("ws-sender"), "client {name}");
-                assert_eq!(ops.len(), 1, "client {name}");
-            }
-            other => panic!("client {name}: expected diff, got {other:?}"),
-        }
+    for frame in [
+        tungstenite::Message::text(move_batch(0, "ws-sender", item_id).to_string()),
+        tungstenite::Message::text("this is not json"),
+        tungstenite::Message::binary(vec![1_u8, 2, 3]),
+    ] {
+        sender.send(frame).await.expect("send frame");
+        let reply = recv_frame(&mut sender).await;
+        assert_eq!(reply["type"], "error");
+        assert_eq!(reply["code"], "receive_only");
+        assert!(reply["message"].is_string());
     }
 
-    // The mutation really landed.
+    // Nothing landed: the item is where it was and the board's seq is too.
     let item = items::get(&app.state.pools.read, item_id)
         .await
         .expect("get item")
         .expect("item exists");
-    assert_eq!((item.x, item.y), (5.0, -3.0));
-}
-
-#[tokio::test]
-async fn malformed_frame_gets_error_frame_back() {
-    let app = spawn_app().await;
-    let board_id = create_board(&app, "ws board").await;
-
-    let mut socket = ws_connect(&app, board_id, Uuid::now_v7()).await;
-    recv_hello(&mut socket).await;
-    socket
-        .send(tungstenite::Message::text("this is not json"))
+    assert_eq!((item.x, item.y), (0.0, 0.0));
+    let board = boards::get(&app.state.pools.read, board_id)
         .await
-        .expect("send garbage");
+        .expect("get board")
+        .expect("board exists");
+    assert_eq!(board.seq, 0);
 
-    let frame = recv_frame(&mut socket).await;
-    assert_eq!(frame["type"], "error");
-    assert_eq!(frame["code"], "bad_request");
-    assert!(frame["message"].is_string());
-}
-
-#[tokio::test]
-async fn stale_base_seq_gets_conflict_error_frame() {
-    let app = spawn_app().await;
-    let board_id = create_board(&app, "ws board").await;
-    let item_id = create_item(&app, board_id).await;
-
-    let mut socket = ws_connect(&app, board_id, Uuid::now_v7()).await;
-    recv_hello(&mut socket).await;
-    socket
-        .send(tungstenite::Message::text(
-            move_batch(99, "stale-client", item_id).to_string(),
-        ))
-        .await
-        .expect("send stale batch");
-
-    let frame = recv_frame(&mut socket).await;
-    assert_eq!(frame["type"], "error");
-    assert_eq!(frame["code"], "seq_conflict");
+    // The socket is still up, and still delivers what REST commits.
+    let response = post_batch(&app, board_id, &move_batch(0, "rest-client", item_id)).await;
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    match recv_server_msg(&mut sender).await {
+        ServerMsg::Diff { seq, origin, .. } => {
+            assert_eq!(seq, 1);
+            assert_eq!(origin.as_deref(), Some("rest-client"));
+        }
+        other => panic!("expected diff, got {other:?}"),
+    }
 }
 
 #[tokio::test]

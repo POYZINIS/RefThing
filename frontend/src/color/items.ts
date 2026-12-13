@@ -10,6 +10,7 @@
  * adding one is an undo step like any other.
  */
 import type { Item } from '@/api/client';
+import { VST_TYPE } from '@/vst/items';
 import {
   BASE_INDEX,
   HARMONIES,
@@ -22,9 +23,10 @@ import {
 
 export const PALETTE_TYPE = 'palette';
 export const WHEEL_TYPE = 'colorwheel';
-const TOOL_TYPES = new Set([PALETTE_TYPE, WHEEL_TYPE]);
+const TOOL_TYPES = new Set([PALETTE_TYPE, WHEEL_TYPE, VST_TYPE]);
 
-/** Items the board draws: anything with a blob, and the blob-less tools. */
+/** Items the board draws: anything with a blob, and the blob-less tools
+ *  (the colour items here, and plugins — vst/items.ts). */
 export const isBoardItem = (item: Pick<Item, 'blob_hash' | 'type'>) =>
   !!item.blob_hash || TOOL_TYPES.has(item.type);
 
@@ -125,7 +127,7 @@ export function wheelState(metadata: Record<string, unknown>): WheelState {
 export function toolItem(fields: {
   id: string;
   boardId: string;
-  type: typeof PALETTE_TYPE | typeof WHEEL_TYPE;
+  type: typeof PALETTE_TYPE | typeof WHEEL_TYPE | typeof VST_TYPE;
   x: number;
   y: number;
   width: number;

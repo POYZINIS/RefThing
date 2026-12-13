@@ -1,0 +1,8 @@
+{
+  "bundle": {
+    "resources": {
+      "../vst-host/build/refthing-vst-host.exe": "refthing-vst-host.exe",
+      "../vst-host/build/refthing-vst-host.LICENSES.txt": "refthing-vst-host.LICENSES.txt"
+    }
+  }
+}
