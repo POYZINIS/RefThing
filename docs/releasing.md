@@ -56,16 +56,17 @@ reinstall by hand).
 
 ## Plugins (VST)
 
-The plugin host (`vst-host/`, `refthing-vst-host.exe`) is **not in
-releases unless you turn it on**: set the repository variable
-`SHIP_VST_HOST` to `true` (Settings → Secrets and variables → Actions →
-Variables). The workflow then builds the host on the runner (it has the
-MSVC tools, CMake and Ninja; JUCE is downloaded during the build) and
-passes `--config src-tauri/tauri.vst.conf.json`, which bundles the exe
-beside the app. Without the variable the workflow does what it always did,
-and the installed app simply has no plugins.
+The plugin host (`vst-host/`, `refthing-vst-host.exe`) is in a release
+only while the repository variable `SHIP_VST_HOST` is `true` (Settings →
+Secrets and variables → Actions → Variables, or `gh variable list`). It
+has been `true` in this repository since v0.4.0. The workflow then builds
+the host on the runner (it has the MSVC tools, CMake and Ninja; JUCE is
+downloaded during the build) and passes
+`--config src-tauri/tauri.vst.conf.json`, which bundles the exe and its
+licence file beside the app. Without the variable the workflow does what
+it did before plugins, and the installed app simply has none.
 
-Before turning it on:
+What turning it on means:
 
 - **Licence.** RefThing is MIT (`LICENSE`). The host is a separate program
   built on JUCE, which is dual-licensed: AGPLv3, or a commercial JUCE
@@ -77,11 +78,12 @@ Before turning it on:
   See `vst-host/README.md` → "Licence". Turn the variable off again
   (`gh variable delete SHIP_VST_HOST`) and releases carry no JUCE code,
   and no plugins.
-- **Untried.** The workflow's plugin steps were written without a runner to
-  try them on. A host that fails to build stops the job before the
-  installer is built; after the first release with the variable set, check
-  that the installed app has `refthing-vst-host.exe` beside it and that
-  Settings → Audio lists your output devices.
+- **A failed host build stops the release.** The job ends before the
+  installer is built, so no release goes out without the host while the
+  variable is set. v0.4.0 was the first release built this way: the host
+  built on the runner, and the installer carries `refthing-vst-host.exe`
+  and its licence file. After a release, the installed app has both beside
+  it, and Settings → Audio lists your output devices.
 
 A local `npm run build:app` builds and bundles the host whenever the C++
 toolchain is there (`REFTHING_NO_VST_HOST=1` leaves it out) — keep that in

@@ -46,8 +46,8 @@ jobs:
 
       # Optional: the VST plugin host (vst-host/, built on JUCE). Skipped
       # unless the repository variable SHIP_VST_HOST is "true"; the installer
-      # then carries refthing-vst-host.exe. Read "Plugins (VST)" in
-      # docs/releasing.md — JUCE's licence — before turning it on.
+      # then carries refthing-vst-host.exe and its licence file. "Plugins
+      # (VST)" in docs/releasing.md says what that means (JUCE's licence).
       - name: Build the plugin host
         if: vars.SHIP_VST_HOST == 'true'
         shell: pwsh
