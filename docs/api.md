@@ -395,12 +395,13 @@ started when a board has plugins to play. A server without the helper
 answers `available: false` and loads nothing. No request timeout: a scan,
 or a slow plugin opening, takes as long as it takes. Nothing here takes a
 file path — a plugin is named by the `uid` the host's scan gave it, a graph
-by its board.
+by its board, and the folder that is opened is the one the host looks in.
 
 | Method | Path | Body | Success |
 |:-------|:-----|:-----|:--------|
-| GET    | `/api/vst` | — | 200 `{ available, plugins: [{uid, name, vendor, version, category, instrument, file}], skipped: [file name], scanned, limit, max_limit }` (`file`: the plugin file's name, never its folder — how a dropped `Name.vst3` is matched to an installed plugin) |
-| POST   | `/api/vst/scan` | — | 200, the same shape, after looking through the system's VST3 folders again |
+| GET    | `/api/vst` | — | 200 `{ available, plugins: [{uid, name, vendor, version, category, instrument, file}], skipped: [file name], scanned, stale, limit, max_limit }` (`file`: the plugin file's name, never its folder — how a dropped `Name.vst3` is matched to an installed plugin; `stale`: plugin files came, went or changed since the last scan — the app then scans again by itself, there is no scan for the user to ask for) |
+| POST   | `/api/vst/scan` | — | 200, the same shape, after looking through the system's VST3 folders again (only new and changed plugin files are opened) |
+| POST   | `/api/vst/folder` | — | 204: the folder the system's VST3 plugins are in is shown in the file manager (the menu's **Open Folder**). The host names the folder — the system-wide VST3 folder, or the user's own where there is none — and the server shows it only if it is a folder that exists. `409` without a host, or when it could not be shown |
 | GET    | `/api/vst/audio` | — | 200 `{ available, outputs: [name], output, device: {name, sample_rate, buffer_size, peak} \| null, device_error?, midi_inputs, limit, max_limit }` |
 | PUT    | `/api/vst/audio` | `{ "output"?: name \| null, "limit"?: 1–10 }` | 200, as GET. Only what is named changes; `output: null` is the system default; 400 on a limit out of range |
 | PUT    | `/api/vst/graph` | `{ "board_id": uuid \| null, "reload"?: item id, "restart"?: bool }` | 200 `GraphStatus` |

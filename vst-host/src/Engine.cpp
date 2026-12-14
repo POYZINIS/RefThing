@@ -100,6 +100,9 @@ juce::var describePlugin (const juce::PluginDescription& description)
 
 juce::File pluginListFile (const juce::File& folder)   { return folder.getChildFile ("plugins.xml"); }
 
+/** The plugin files the last scan looked through (Engine::pluginFiles). */
+juce::File pluginsSeenFile (const juce::File& folder)  { return folder.getChildFile ("plugins-seen.txt"); }
+
 /** Where states wait for the server to take them (it deletes each one). */
 juce::File stateFolder (const juce::File& folder)      { return folder.getChildFile ("state"); }
 
@@ -168,13 +171,16 @@ private:
 //==============================================================================
 struct Engine::Scan
 {
-    Scan (juce::KnownPluginList& list, juce::AudioPluginFormat& format, const juce::File& crashFile, juce::var replyTo)
+    Scan (juce::KnownPluginList& list, juce::AudioPluginFormat& format, const juce::File& crashFile,
+          juce::String filesThere, juce::var replyTo)
         : scanner (list, format, format.getDefaultLocationsToSearch(), true, crashFile),
+          files (std::move (filesThere)),
           id (std::move (replyTo))
     {
     }
 
     juce::PluginDirectoryScanner scanner;
+    juce::String files;   // what was in the folders when it began
     juce::var id;
 };
 
@@ -193,6 +199,8 @@ Engine::Engine (Protocol& protocolToUse, const juce::File& dataFolder)
 
     if (const auto saved = juce::parseXML (pluginListFile (folder)))
         known.recreateFromXml (*saved);
+
+    seen = pluginsSeenFile (folder).loadFileAsString();
 
     graph.setPlayConfigDetails (0, 2, sampleRate, blockSize);
     outputNode = graph.addNode (std::make_unique<Graph::AudioGraphIOProcessor> (Graph::AudioGraphIOProcessor::audioOutputNode));
@@ -291,6 +299,7 @@ void Engine::run (const juce::var& message)
 
     if (command == "plugins")       return reply (id, plugins());
     if (command == "scan")          return startScan (id);
+    if (command == "folder")        return reply (id, pluginFolder());
     if (command == "devices")       return reply (id, listDevices());
     if (command == "set_device")    return reply (id, setDevice (message));
     if (command == "set_graph")     return reply (id, setGraph (message));
@@ -349,9 +358,49 @@ juce::var Engine::plugins() const
     for (const auto& file : known.getBlacklistedFiles())
         skipped.add (file);
 
+    // Plugins came or went since the folders were last looked through: the
+    // list is to be scanned again. (Looking at the folders opens no plugin.)
+    const auto scanned = pluginListFile (folder).existsAsFile();
+
     return object ({ { "plugins", list },
                      { "skipped", skipped },
-                     { "scanned", pluginListFile (folder).existsAsFile() } });
+                     { "scanned", scanned },
+                     { "stale", scanned && scan == nullptr && pluginFiles() != seen } });
+}
+
+/** Every plugin file in the system's VST3 folders, with when it last changed:
+    what a scan looks through. Two of these that differ mean a plugin was
+    installed, removed or replaced. */
+juce::String Engine::pluginFiles() const
+{
+    auto files = vst3->searchPathsForPlugins (vst3->getDefaultLocationsToSearch(), true, false);
+    files.sort (false);
+
+    juce::String listing;
+
+    for (const auto& file : files)
+        listing << file << '\t' << juce::File (file).getLastModificationTime().toMilliseconds() << '\n';
+
+    return listing;
+}
+
+/** The folder the app shows as where plugins live: the system-wide VST3
+    folder — where installers put them, and the last place the scan looks —
+    or, where there is none, the nearest one before it. None at all: one is
+    made (the user's own can be, without asking for rights). */
+juce::var Engine::pluginFolder() const
+{
+    const auto places = vst3->getDefaultLocationsToSearch();
+
+    for (int i = places.getNumPaths(); --i >= 0;)
+        if (places[i].isDirectory())
+            return object ({ { "folder", places[i].getFullPathName() } });
+
+    for (int i = places.getNumPaths(); --i >= 0;)
+        if (places[i].createDirectory().wasOk())
+            return object ({ { "folder", places[i].getFullPathName() } });
+
+    return object ({ { "error", "There is no VST3 folder, and none could be made" } });
 }
 
 void Engine::startScan (const juce::var& id)
@@ -359,7 +408,7 @@ void Engine::startScan (const juce::var& id)
     if (scan != nullptr)
         return fail (id, "A scan is already running");
 
-    scan = std::make_unique<Scan> (known, *vst3, scanCrashFile (folder), id);
+    scan = std::make_unique<Scan> (known, *vst3, scanCrashFile (folder), pluginFiles(), id);
     continueScan();
 }
 
@@ -396,6 +445,11 @@ void Engine::continueScan()
             known.removeType (type);
 
     savePluginList();
+
+    // What this scan saw, as it began: a plugin that arrived while it ran
+    // leaves the list stale, and is found by the next one.
+    seen = scan->files;
+    pluginsSeenFile (folder).replaceWithText (seen, false, false, "\n");
 
     const auto id = scan->id;
     scan.reset();

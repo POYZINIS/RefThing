@@ -42,8 +42,9 @@ type VstState = {
   /** The plugin whose editor is live in the app's window (vst/live.ts). */
   live: string | null;
   setLive: (itemId: string | null) => void;
-  /** Fetch the plugin list once (again with `force`); a list never scanned
-   *  is scanned. */
+  /** Fetch the plugin list once (again with `force`). A list never scanned
+   *  is scanned, and so is one the plugin folders have changed under —
+   *  nobody has to ask for a scan. */
   loadPlugins: (force?: boolean) => Promise<void>;
   /** Look through the plugin folders again. */
   scan: () => Promise<VstPluginList | null>;
@@ -102,8 +103,9 @@ export const useVstStore = create<VstState>((set, get) => {
       try {
         const list = await fetchVstPlugins();
         took(list);
-        // First time on this machine: look for plugins without being asked.
-        if (list.available && !list.scanned) await get().scan();
+        // First time on this machine, or plugins were installed or removed
+        // since the last look: look again without being asked.
+        if (list.available && (!list.scanned || list.stale)) await get().scan();
       } catch {
         // Unreachable: asked again the next time the list is wanted.
         set({ listing: 'idle' });

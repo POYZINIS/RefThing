@@ -4,6 +4,7 @@ import {
   closeVstEditor,
   type Item,
   openVstEditor,
+  openVstFolder,
   playVstNote,
   type VstGraph,
   type VstPlugin,
@@ -648,17 +649,12 @@ export function useVst(deps: VstDeps) {
     }
   };
 
-  const rescan = async () => {
-    const list = await useVstStore.getState().scan();
-    if (!list) {
-      latest.current.notify('The plugin scan failed', useVstStore.getState().error ?? undefined);
-      return;
-    }
-    const found = `Found ${list.plugins.length} ${list.plugins.length === 1 ? 'plugin' : 'plugins'}`;
-    if (list.skipped.length > 0) {
-      latest.current.notify(found, `Left out (they stopped the scan): ${list.skipped.join(', ')}.`);
-    } else {
-      latest.current.notify(found);
+  /** Show where plugins are installed, in the system's file manager. */
+  const openFolder = async () => {
+    try {
+      await openVstFolder();
+    } catch (error) {
+      latest.current.notify('The plugin folder didn’t open', reason(error));
     }
   };
 
@@ -720,14 +716,32 @@ export function useVst(deps: VstDeps) {
       const list = missing.join(', ');
       latest.current.notify(
         missing.length === 1 ? `${list} isn’t installed` : 'Plugins not installed',
-        `RefThing loads plugins that are installed on this computer. Put ${list} in your VST3 folder (usually C:\\Program Files\\Common Files\\VST3) and drop ${missing.length === 1 ? 'it' : 'them'} here again.`,
+        `RefThing loads plugins that are installed on this computer. Put ${list} in your VST3 folder (the board’s menu: More Formats → VST3 → Open Folder) and drop ${missing.length === 1 ? 'it' : 'them'} here again.`,
       );
     }
   };
 
-  /** The bare-canvas menu is opening: have the plugin list ready. */
+  /**
+   * The bare-canvas menu is opening: have the plugin list ready, and up to
+   * date. The host says when plugins were installed or removed since it last
+   * looked, and the list is then scanned again — there is no scan to ask
+   * for. A plugin a scan had to leave out is said once, as it happens.
+   */
   const wantPlugins = () => {
-    if (features.vst) void useVstStore.getState().loadPlugins();
+    if (!features.vst) return;
+    const store = useVstStore.getState;
+    const leftOut = store().available === null ? null : store().skipped;
+    void store()
+      .loadPlugins(true)
+      .then(() => {
+        const now = leftOut ? store().skipped.filter((file) => !leftOut.includes(file)) : [];
+        if (now.length > 0) {
+          latest.current.notify(
+            'Left out of the plugin list',
+            `${now.join(', ')} stopped the scan.`,
+          );
+        }
+      });
   };
 
   /**
@@ -764,12 +778,10 @@ export function useVst(deps: VstDeps) {
         submenu: [
           ...list(true),
           ...list(false),
-          { separator: true, label: 'scan' },
-          {
-            label: listing === 'scanning' ? 'Scanning…' : 'Scan for Plugins',
-            disabled: listing !== 'idle',
-            action: () => void rescan(),
-          },
+          { separator: true, label: 'folder' },
+          // Where plugins are installed. One put there is in this list the
+          // next time the menu opens (wantPlugins).
+          { label: 'Open Folder', action: () => void openFolder() },
         ],
       },
     ];

@@ -463,6 +463,9 @@ export interface VstPluginList {
   skipped: string[];
   /** The plugin folders have been looked through at least once. */
   scanned: boolean;
+  /** Plugins were installed or removed since that look: the list is to be
+   *  scanned again. */
+  stale: boolean;
   limit: number;
   max_limit: number;
 }
@@ -508,6 +511,12 @@ export function fetchVstPlugins(): Promise<VstPluginList> {
  *  plugins take to answer). */
 export function scanVstPlugins(): Promise<VstPluginList> {
   return request<VstPluginList>('/api/vst/scan', { method: 'POST' });
+}
+
+/** Show the folder the system's plugins are in, in the file manager. The
+ *  server knows which folder that is: nothing here names one. */
+export function openVstFolder(): Promise<void> {
+  return request<void>('/api/vst/folder', { method: 'POST' });
 }
 
 export function fetchVstAudio(): Promise<VstAudio> {

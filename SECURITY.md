@@ -37,7 +37,10 @@ public issue.
   state is handed to that plugin only, and is found by a checked SHA-256
   name, never by a path from the board. A plugin **file dropped on a
   board** is not run, read, uploaded or installed: only its name is used,
-  to find the plugin of that name already installed. A plugin's interface
+  to find the plugin of that name already installed. **Open Folder** shows
+  the system's VST3 folder in your file manager: the helper names that
+  folder, no request can name another, and it is shown only if it is a
+  folder — never a file, which a file manager would open. A plugin's interface
   shown in the app is still the helper's own window — pictured into the
   node, or laid over RefThing's window while you use it — and it can only
   be laid over RefThing's own window (the server names its own process; a

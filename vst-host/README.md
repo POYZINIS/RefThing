@@ -87,9 +87,10 @@ its stdin closes, so it never outlives the server.
 refthing-vst-host --data <folder>
 ```
 
-`<folder>` is the host's own: the plugin list (`plugins.xml`), the scan's
-crash marker (`scan-in-progress.txt`) and `state/`, where plugin states are
-left for the server.
+`<folder>` is the host's own: the plugin list (`plugins.xml`), the plugin
+files the last scan looked through (`plugins-seen.txt`), the scan's crash
+marker (`scan-in-progress.txt`) and `state/`, where plugin states are left
+for the server.
 
 A request has an `id` and a `cmd`; its reply carries the same `id` and
 `"ok": true` (plus the fields below) or `"ok": false, "error": "…"`.
@@ -98,8 +99,9 @@ Messages with an `event` instead of an `id` are the host speaking first.
 | `cmd` | Fields | Reply |
 |:--|:--|:--|
 | `hello` | | `version`, `juce`, `max_plugins` |
-| `plugins` | | `plugins: [{uid, name, vendor, version, category, instrument, file}]` (`file`: the plugin file's name, without its folder), `skipped: [file]`, `scanned` |
+| `plugins` | | `plugins: [{uid, name, vendor, version, category, instrument, file}]` (`file`: the plugin file's name, without its folder), `skipped: [file]`, `scanned`, `stale` (plugin files came, went or changed since the last scan) |
 | `scan` | | as `plugins`, once the system's VST3 folders have been looked through |
+| `folder` | | `folder`: where plugins are installed, for the app to show — the system-wide VST3 folder, or the nearest of the folders the scan looks in where there is none (the user's own is made if there is none at all) |
 | `devices` | | `outputs: [name]`, `output` (the chosen one or null), `device: {name, sample_rate, buffer_size, peak} \| null`, `device_error?`, `midi_inputs: [name]` |
 | `set_device` | `output`: a device name, or null for the system default | as `devices` |
 | `set_graph` | `nodes: [{id, uid, state_file?, retry?}]`, `links: [{from, to}]`, `limit` | `nodes: [{id, status, name, instrument, inputs, outputs, editor, open, error?}]`, `device`, `device_error?` |
@@ -128,6 +130,13 @@ the standard VST3 folders found, so nothing a board says can make it load a
 file. A scan opens no plugin (their channel counts are known once loaded);
 a plugin file that crashes the scan is skipped on the next one and listed
 in `skipped`.
+
+Nobody asks for a scan. `plugins` compares the plugin files in those
+folders — their names and when each last changed, which opens none of
+them — with what the last scan looked through, and says `stale` when they
+differ; the app then sends `scan`, which only opens the files that are new
+or changed. So a plugin installed while RefThing runs is in its menu the
+next time the menu opens.
 
 ### The graph
 

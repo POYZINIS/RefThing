@@ -371,6 +371,15 @@ test('the board menu keeps plugins under More Formats, a format deep', async () 
   });
   await openBoard(page, seeded);
 
+  // Open Folder really opens a folder on this computer: the request is
+  // answered here instead, before any menu is up, and only counted.
+  const opened = [];
+  const openFolder = (url) => url.pathname === '/api/vst/folder';
+  await page.route(openFolder, (route) => {
+    opened.push(route.request().method());
+    return route.fulfill({ status: 204 });
+  });
+
   // The bare board's menu, opened well clear of the one image.
   const anchor = await nodeCenter(page, seeded.ids['anchor.png']);
   await page.mouse.click(anchor.x - 260, anchor.y - 160, { button: 'right' });
@@ -389,10 +398,13 @@ test('the board menu keeps plugins under More Formats, a format deep', async () 
   if (!(await page.evaluate(() => window.__refthing.vst.available))) {
     assert.equal(await formats.count(), 0);
     await page.keyboard.press('Escape');
+    await page.unroute(openFolder);
     return;
   }
 
-  // More Formats → VST3 → the plugins, instruments then effects, and the scan.
+  // More Formats → VST3 → the plugins, instruments then effects, and the
+  // folder they are installed in. Nothing there asks for a scan: the list
+  // keeps itself up to date.
   await formats.hover();
   const vst3 = menus.nth(1).getByRole('menuitem', { name: 'VST3', exact: true });
   await vst3.waitFor();
@@ -403,7 +415,8 @@ test('the board menu keeps plugins under More Formats, a format deep', async () 
     'Instruments',
     'Effects',
   ]);
-  await plugins.getByRole('menuitem', { name: /^Scan for Plugins$|^Scanning…$/ }).waitFor();
+  await plugins.getByRole('menuitem', { name: 'Open Folder', exact: true }).waitFor();
+  assert.equal(await plugins.getByRole('menuitem', { name: /scan/i }).count(), 0);
 
   // By keyboard (the pointer out of the way): → goes a level in, onto its
   // first row; ← backs out a level at a time, onto the row that opened it;
@@ -428,8 +441,15 @@ test('the board menu keeps plugins under More Formats, a format deep', async () 
   await page.waitForFunction(() => document.activeElement?.textContent?.trim() === 'VST3');
   await page.keyboard.press('ArrowRight');
   await menus.nth(2).waitFor();
-  await page.keyboard.press('Escape');
+
+  // Open Folder asks the server to show the folder — it names none itself —
+  // and the menu is done.
+  const asked = page.waitForRequest((request) => openFolder(new URL(request.url())));
+  await menus.nth(2).getByRole('menuitem', { name: 'Open Folder', exact: true }).click();
+  await asked;
   await root.waitFor({ state: 'detached' });
+  assert.deepEqual(opened, ['POST']);
+  await page.unroute(openFolder);
 });
 
 /** Wait for the server to hold a plugin limit. */

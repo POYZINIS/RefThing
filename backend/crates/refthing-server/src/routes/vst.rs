@@ -2,7 +2,8 @@
 //!
 //! No request timeout on this group — a scan, or a slow plugin opening,
 //! takes as long as it takes. Nothing here takes a file path: plugins are
-//! named by the id the host's own scan gave them, and a graph by its board.
+//! named by the id the host's own scan gave them, a graph by its board, and
+//! the folder that is opened is the one the host looks in.
 
 use axum::extract::{Path, Query, State};
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE, ETAG, IF_NONE_MATCH};
@@ -27,6 +28,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/api/vst", get(plugins))
         .route("/api/vst/scan", post(scan))
+        .route("/api/vst/folder", post(open_folder))
         .route("/api/vst/audio", get(audio).put(set_audio))
         .route("/api/vst/graph", put(sync))
         .route("/api/vst/note", post(test_note))
@@ -47,6 +49,14 @@ async fn plugins(_principal: Principal, State(state): State<AppState>) -> AppRes
 
 async fn scan(_principal: Principal, State(state): State<AppState>) -> AppResult<Json<Value>> {
     Ok(Json(vst::scan(&state).await?))
+}
+
+async fn open_folder(
+    _principal: Principal,
+    State(state): State<AppState>,
+) -> AppResult<StatusCode> {
+    vst::open_folder(&state).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn audio(_principal: Principal, State(state): State<AppState>) -> AppResult<Json<Value>> {

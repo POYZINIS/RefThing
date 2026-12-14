@@ -20,6 +20,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,9 @@ const MAX_FRAME_WIDTH: u32 = 8192;
 /// placed in the window (toolbars and menus lying over it).
 const MAX_HOLES: usize = 64;
 
+/// Shows a folder in the system's file manager.
+pub type FolderOpener = Arc<dyn Fn(&Path) -> std::io::Result<()> + Send + Sync>;
+
 /// Cheap to clone: clones share the one host and session.
 #[derive(Clone)]
 pub struct Vst {
@@ -74,6 +78,8 @@ struct Inner {
     host: VstHost,
     /// Where the host keeps its plugin list, and leaves states for us.
     host_dir: PathBuf,
+    /// How the plugin folder is shown ([`open_folder`]).
+    show_folder: FolderOpener,
     session: tokio::sync::Mutex<Session>,
     /// The host's events, until [`spawn_events`] takes them.
     events: Mutex<Option<mpsc::UnboundedReceiver<HostEvent>>>,
@@ -180,24 +186,29 @@ impl Vst {
             }
             None => None,
         };
-        Self::with_launcher(launcher, host_dir)
+        Self::with_launcher(launcher, host_dir, file_manager())
     }
 
     /// No plugin support (plain servers, tests).
     #[must_use]
     pub fn disabled() -> Self {
-        Self::with_launcher(None, PathBuf::new())
+        Self::with_launcher(None, PathBuf::new(), file_manager())
     }
 
     /// For tests: a host started by `launcher`, leaving states in
-    /// `<host_dir>/state`.
+    /// `<host_dir>/state`, and a plugin folder shown by `show_folder`.
     #[must_use]
-    pub fn with_launcher(launcher: Option<Launcher>, host_dir: PathBuf) -> Self {
+    pub fn with_launcher(
+        launcher: Option<Launcher>,
+        host_dir: PathBuf,
+        show_folder: FolderOpener,
+    ) -> Self {
         let (host, events) = VstHost::new(launcher);
         Self {
             inner: Arc::new(Inner {
                 host,
                 host_dir,
+                show_folder,
                 session: tokio::sync::Mutex::new(Session::default()),
                 events: Mutex::new(Some(events)),
             }),
@@ -286,6 +297,7 @@ pub async fn plugins(state: &AppState) -> AppResult<Value> {
             "plugins": [],
             "skipped": [],
             "scanned": false,
+            "stale": false,
             "limit": limit,
             "max_limit": MAX_PLUGINS,
         }));
@@ -325,9 +337,84 @@ fn plugin_list(reply: &Value, limit: u8) -> Value {
         "plugins": reply["plugins"],
         "skipped": skipped,
         "scanned": reply["scanned"],
+        // Plugins came or went since the last scan: the app scans again.
+        "stale": reply["stale"].as_bool().unwrap_or(false),
         "limit": limit,
         "max_limit": MAX_PLUGINS,
     })
+}
+
+/// `POST /api/vst/folder`: shows the folder the system's VST3 plugins are
+/// in, in the file manager. The host says which folder that is — it is
+/// where its scan looks — and nothing in the request does.
+pub async fn open_folder(state: &AppState) -> AppResult<()> {
+    let inner = &state.vst.inner;
+    let reply = inner
+        .host
+        .request("folder", Value::Null)
+        .await
+        .map_err(|error| host_error(&error))?;
+    // Only ever a folder that is there: a file manager handed anything else
+    // would open it — run it, if it is a program.
+    let folder = reply["folder"]
+        .as_str()
+        .map(PathBuf::from)
+        .filter(|folder| folder.is_absolute() && folder.is_dir())
+        .ok_or_else(|| AppError::Conflict("the plugin host named no folder to open".to_string()))?;
+    (inner.show_folder)(&folder).map_err(|error| {
+        tracing::warn!(folder = %folder.display(), %error, "the plugin folder was not opened");
+        AppError::Conflict(format!("the plugin folder could not be opened: {error}"))
+    })
+}
+
+/// The system's own file manager: Explorer, Finder, or whatever `xdg-open`
+/// picks.
+#[must_use]
+pub fn file_manager() -> FolderOpener {
+    Arc::new(show_in_file_manager)
+}
+
+fn show_in_file_manager(folder: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let invalid = |what| std::io::Error::new(std::io::ErrorKind::InvalidInput, what);
+        // Explorer by its full path, never one found by name.
+        let explorer = std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join("explorer.exe"))
+            .filter(|exe| exe.is_file())
+            .ok_or_else(|| invalid("Explorer is not where Windows keeps it"))?;
+        // In quotes whatever is in it — Explorer splits an unquoted path at
+        // a comma — so nothing with a quote of its own (no Windows path has
+        // one) or ending in a backslash, which would swallow the closing one.
+        let text = folder
+            .to_str()
+            .filter(|text| !text.contains('"') && !text.ends_with('\\'))
+            .ok_or_else(|| invalid("that folder's name cannot be handed to Explorer"))?;
+        let mut command = Command::new(explorer);
+        command.raw_arg(format!("\"{text}\""));
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new(if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        });
+        command.arg(folder);
+        command
+    };
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    // It is a program of its own from here: only its exit is collected.
+    std::thread::spawn(move || {
+        child.wait().ok();
+    });
+    Ok(())
 }
 
 /// `GET /api/vst/audio`: the output devices and the choices made.

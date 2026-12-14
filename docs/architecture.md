@@ -123,7 +123,13 @@ WebSocket (api/ws.ts) is receive-only: other clients' diffs and job events.
     — an ordinary undoable op; the server and host follow the board, never
     the other way round. More Formats is where the board menu keeps what a
     board can hold beyond dropped files, a submenu per format
-    (`BoardContextMenu` nests to any depth); VST3 is the first.
+    (`BoardContextMenu` nests to any depth); VST3 is the first. A format's
+    menu lists what is in its standard folder and ends with Open Folder,
+    which shows that folder in the file manager (`POST /api/vst/folder`:
+    the host names the folder, the server shows it). The list keeps itself
+    current — opening the menu fetches it again, and the host says when
+    the folder's plugin files have changed since its last scan (`stale`),
+    which starts one — so there is no scan to ask for.
   - **The editor is in the node, and the plugin draws it.** A plugin's
     editor is a window of the host's process, and stays one; the app shows
     it two ways (`vst-host/src/EditorView.cpp`, `docs/api.md` → "A plugin's

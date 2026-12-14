@@ -63,7 +63,9 @@ whatever isn't cabled into another plugin plays to your audio device.
   copied or installed: RefThing loads the plugin of that name from your
   VST3 folder, and says so if it isn't there. VST2 plugins can't be
   loaded: hosting them needs Steinberg's VST2 kit, which is no longer
-  licensed.)
+  licensed.) **Open Folder**, at the end of that menu, shows your VST3
+  folder; a plugin you install is in the menu the next time you open it,
+  with no scan to run.
 - **See it:** the plugin's own interface shows in its node, drawn by the
   plugin itself, and moves and zooms with the board.
 - **Use it:** in the desktop app, just point at it. While the pointer is on

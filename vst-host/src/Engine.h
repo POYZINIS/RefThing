@@ -94,6 +94,8 @@ private:
     juce::var plugins() const;
     void startScan (const juce::var& id);
     void continueScan();
+    juce::String pluginFiles() const;
+    juce::var pluginFolder() const;
     juce::var listDevices();
     juce::var setDevice (const juce::var& message);
     juce::var setGraph (const juce::var& message);
@@ -140,6 +142,7 @@ private:
     juce::AudioPluginFormatManager formats;
     juce::AudioPluginFormat* vst3 = nullptr;
     juce::KnownPluginList known;
+    juce::String seen;           // the plugin files the last scan looked through
     std::unique_ptr<Scan> scan;
 
     juce::AudioDeviceManager devices;

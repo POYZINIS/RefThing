@@ -13,7 +13,7 @@ use refthing_core::pipeline::ResizePool;
 use refthing_core::storage::BlobStore;
 use refthing_server::events::BroadcastHub;
 use refthing_server::jobs::JobQueue;
-use refthing_server::services::vst::{self, STATE_MIME, Vst};
+use refthing_server::services::vst::{self, FolderOpener, STATE_MIME, Vst};
 use refthing_server::services::vst_host::{HostIo, Launcher};
 use refthing_server::state::AppState;
 use serde_json::{Value, json};
@@ -30,6 +30,8 @@ struct TestApp {
     asked: Arc<Mutex<Vec<Value>>>,
     /// How many hosts were started.
     launches: Arc<AtomicUsize>,
+    /// Every folder the server showed in the (fake) file manager.
+    shown: Arc<Mutex<Vec<PathBuf>>>,
     dir: tempfile::TempDir,
 }
 
@@ -95,11 +97,20 @@ async fn play(
         let mut out = Vec::new();
         let mut alive = true;
         match request["cmd"].as_str().expect("cmd") {
-            "plugins" | "scan" => out.push(json!({
-                "id": id, "ok": true, "scanned": true,
+            // A list is stale until it is scanned: a plugin came since.
+            command @ ("plugins" | "scan") => out.push(json!({
+                "id": id, "ok": true, "scanned": true, "stale": command == "plugins",
                 "plugins": [{"uid": "VST3-synth", "name": "Synth", "vendor": "Acme", "instrument": true}],
                 "skipped": ["C:\\VST3\\Bad.vst3"],
             })),
+            // The plugin folder: the test's own, or what `folder.txt` there
+            // says instead.
+            "folder" => {
+                let home = host_dir.parent().expect("data folder");
+                let named = tokio::fs::read_to_string(home.join("folder.txt")).await;
+                let folder = named.unwrap_or_else(|_| home.display().to_string());
+                out.push(json!({"id": id, "ok": true, "folder": folder}));
+            }
             "devices" => out.push(json!({
                 "id": id, "ok": true, "outputs": ["Speakers", "Headphones"],
                 "output": null, "device": null, "midi_inputs": [],
@@ -277,9 +288,16 @@ async fn spawn_app(with_host: bool) -> TestApp {
     let asked = Arc::new(Mutex::new(Vec::new()));
     let started = Arc::new(AtomicUsize::new(0));
     let host_dir = dir.path().join("vst");
+    // No test opens a window: the file manager only notes what it is shown.
+    let shown = Arc::new(Mutex::new(Vec::new()));
     let vst = if with_host {
         let launcher = fake_launcher(host_dir.clone(), asked.clone(), started.clone());
-        Vst::with_launcher(Some(launcher), host_dir)
+        let noted = shown.clone();
+        let show: FolderOpener = Arc::new(move |folder: &Path| {
+            noted.lock().expect("shown").push(folder.to_path_buf());
+            Ok(())
+        });
+        Vst::with_launcher(Some(launcher), host_dir, show)
     } else {
         Vst::disabled()
     };
@@ -307,6 +325,7 @@ async fn spawn_app(with_host: bool) -> TestApp {
         state,
         asked,
         launches: started,
+        shown,
         dir,
     }
 }
@@ -417,6 +436,7 @@ async fn without_a_host_program_plugins_are_off() {
     let plugins = get_json(&app, "/api/vst").await;
     assert_eq!(plugins["available"], false);
     assert_eq!(plugins["plugins"], json!([]));
+    assert_eq!(plugins["stale"], false);
     assert_eq!(plugins["max_limit"], 10);
 
     let audio = get_json(&app, "/api/vst/audio").await;
@@ -432,6 +452,48 @@ async fn without_a_host_program_plugins_are_off() {
         .await
         .expect("scan");
     assert_eq!(scan.status(), 409);
+    let folder = client()
+        .post(format!("{}/api/vst/folder", app.base))
+        .send()
+        .await
+        .expect("folder");
+    assert_eq!(folder.status(), 409);
+}
+
+#[tokio::test]
+async fn the_plugin_folder_shown_is_the_one_the_host_names() {
+    let app = spawn_app(true).await;
+    let open = || async {
+        client()
+            .post(format!("{}/api/vst/folder", app.base))
+            .send()
+            .await
+            .expect("open the folder")
+            .status()
+    };
+
+    assert_eq!(open().await, 204);
+    assert_eq!(app.asked("folder").len(), 1);
+    assert_eq!(
+        *app.shown.lock().expect("shown"),
+        vec![app.dir.path().to_path_buf()]
+    );
+
+    // Only ever a folder that is there: a file manager handed a file would
+    // open it, and a program is a file.
+    let file = app.dir.path().join("plugin.exe");
+    std::fs::write(&file, b"not a folder").expect("file");
+    let gone = app.dir.path().join("gone");
+    for named in [
+        file.display().to_string(),
+        gone.display().to_string(),
+        "relative".to_string(),
+        String::new(),
+    ] {
+        std::fs::write(app.dir.path().join("folder.txt"), &named).expect("answer");
+        assert_eq!(open().await, 409, "{named:?}");
+    }
+    assert_eq!(app.shown.lock().expect("shown").len(), 1);
 }
 
 #[tokio::test]
@@ -685,6 +747,7 @@ async fn the_limit_and_the_output_device_are_settings() {
     assert_eq!(plugins["available"], true);
     assert_eq!(plugins["plugins"][0]["uid"], "VST3-synth");
     assert_eq!(plugins["skipped"], json!(["Bad.vst3"]));
+    assert_eq!(plugins["stale"], true);
 }
 
 #[tokio::test]

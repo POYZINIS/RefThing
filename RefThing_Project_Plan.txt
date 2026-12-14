@@ -551,7 +551,9 @@ Done:
 - Add one by dropping its .vst3 file on the board (the installed plugin
   of that name is loaded; the file itself is never copied or run), or
   right-click the canvas: More Formats > VST3 (the plugins found in the
-  system's VST3 folders, instruments then effects, and Scan for Plugins).
+  system's VST3 folders, instruments then effects, and Open Folder, which
+  shows that folder in the file manager). There is no scan to ask for: a
+  plugin installed or removed is noticed the next time the menu opens.
   A plugin's settings are saved with the board.
 - More Formats is the board menu's home for what a board can hold beyond
   dropped files: one entry per format, each with a menu of its own. The
