@@ -62,6 +62,9 @@ export async function globalSetup() {
     REFTHING_PORT: String(API_PORT),
     REFTHING_DATA_DIR: dataDir,
     REFTHING_BOARDS_DIR: '',
+    // Dragged-in addresses are served by the tests themselves, on this
+    // machine: the server's loopback rule is off for this stack only.
+    REFTHING_FETCH_LOOPBACK: '1',
   };
   start(
     'cargo',

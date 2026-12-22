@@ -4,6 +4,9 @@ import type { BoardNode } from './types';
 
 export class SpriteRenderer implements NodeRenderer {
   private sprite: Sprite | null = null;
+  /** The box behind a contained texture (made when first needed). */
+  private backdrop: Sprite | null = null;
+  private parent: Container | null = null;
   private grayscale = false;
   /** Cropped view of the current texture (§5B Crop), rebuilt on change. */
   private cropped: { base: Texture; key: string; texture: Texture } | null = null;
@@ -17,6 +20,7 @@ export class SpriteRenderer implements NodeRenderer {
     sprite.cursor = 'grab';
     parent.addChild(sprite);
     this.sprite = sprite;
+    this.parent = parent;
   }
 
   sync(node: BoardNode, frame: RenderFrame): void {
@@ -24,8 +28,10 @@ export class SpriteRenderer implements NodeRenderer {
     if (!sprite) return;
     if (frame.texture) sprite.texture = this.croppedTexture(frame.texture, node.crop);
     sprite.position.set(node.x + node.width / 2, node.y + node.height / 2);
-    sprite.width = node.width;
-    sprite.height = node.height;
+    const shown = frame.fit === 'contain' ? contain(sprite.texture, node) : null;
+    sprite.width = shown?.width ?? node.width;
+    sprite.height = shown?.height ?? node.height;
+    this.syncBackdrop(node, shown !== null && !frame.hidden, frame.backdrop ?? 0x000000);
     // §3 FLIP: mirror about the node's own center (anchor is 0.5).
     sprite.scale.x = Math.abs(sprite.scale.x) * (node.flipX ? -1 : 1);
     sprite.scale.y = Math.abs(sprite.scale.y) * (node.flipY ? -1 : 1);
@@ -53,6 +59,11 @@ export class SpriteRenderer implements NodeRenderer {
 
   paintedBounds(): { x: number; y: number; width: number; height: number } | null {
     if (!this.sprite) return null;
+    // Contained: the node paints its whole box (the backdrop's).
+    if (this.backdrop?.visible) {
+      const bounds = this.backdrop.getBounds();
+      return { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+    }
     // A hidden node (drawn by DOM meanwhile) still reports where it sits.
     const visible = this.sprite.visible;
     this.sprite.visible = true;
@@ -82,7 +93,39 @@ export class SpriteRenderer implements NodeRenderer {
     return texture;
   }
 
+  /** The box behind a contained texture (black, or the frame's colour):
+   *  the node's whole box, just under it in the shared z order, grabbed
+   *  like the node itself. */
+  private syncBackdrop(node: BoardNode, shown: boolean, color: number): void {
+    if (!shown) {
+      if (this.backdrop) this.backdrop.visible = false;
+      return;
+    }
+    if (!this.backdrop && this.parent) {
+      const backdrop = new Sprite(Texture.WHITE);
+      backdrop.anchor.set(0.5);
+      backdrop.eventMode = 'static';
+      backdrop.cursor = 'grab';
+      this.parent.addChild(backdrop);
+      this.backdrop = backdrop;
+    }
+    const backdrop = this.backdrop;
+    if (!backdrop) return;
+    backdrop.visible = true;
+    backdrop.tint = color;
+    backdrop.position.set(node.x + node.width / 2, node.y + node.height / 2);
+    backdrop.width = node.width;
+    backdrop.height = node.height;
+    backdrop.rotation = (node.rotation * Math.PI) / 180;
+    // Under the node's own picture, above whatever is below the node.
+    backdrop.zIndex = node.zIndex - 0.5;
+    backdrop.alpha = node.opacity;
+  }
+
   destroy(): void {
+    this.backdrop?.destroy();
+    this.backdrop = null;
+    this.parent = null;
     this.cropped?.texture.destroy(false);
     this.cropped = null;
     this.sprite?.destroy();
@@ -102,4 +145,17 @@ export class SpriteRenderer implements NodeRenderer {
       sprite.filters = [];
     }
   }
+}
+
+/** The size `texture` shows at inside the node's box, its own proportions
+ *  kept; `null` when they match the box already (nothing to letterbox). */
+function contain(texture: Texture, node: BoardNode): { width: number; height: number } | null {
+  const { width, height } = texture.frame;
+  if (width <= 0 || height <= 0 || node.width <= 0 || node.height <= 0) return null;
+  const aspect = width / height;
+  const box = node.width / node.height;
+  if (Math.abs(aspect / box - 1) < 0.005) return null;
+  return aspect > box
+    ? { width: node.width, height: node.width / aspect }
+    : { width: node.height * aspect, height: node.height };
 }

@@ -8,15 +8,51 @@ import { formatPrecise, formatTime } from './mediaTime';
 
 export { formatTime } from './mediaTime';
 
-/** How near (px) the pointer must come to one control to reveal it. */
-const CONTROL_REVEAL_PX = 12;
+/** How near (px) the pointer must come to the item, or to its strip of
+ *  controls, for the controls to come up — all of them, as one section. */
+const SECTION_REVEAL_PX = 12;
 /** Below these on-screen sizes the controls move to a strip under the item
- *  (inside, they'd crowd into each other's reveal zones): a video needs room
- *  for the centre button above the scrub bar, audio for its transport. */
+ *  (inside, they'd cover it): a video (or GIF) needs room for its bar,
+ *  audio for its transport. */
 const COMPACT = {
   video: { width: 240, height: 170 },
   audio: { width: 280, height: 100 },
 } as const;
+
+/** Where a player's section sits on screen: the item's frame (same centre,
+ *  size and rotation as the painted node), whether it is too small to hold
+ *  the controls, and the controls' box — the frame, or a strip under it. */
+export function sectionLayout(
+  node: Pick<SpriteNode, 'x' | 'y' | 'width' | 'height' | 'rotation'>,
+  viewport: ViewportState,
+  limits: { width: number; height: number },
+) {
+  const width = node.width * viewport.zoom;
+  const height = node.height * viewport.zoom;
+  const centerX = viewport.x + (node.x + node.width / 2) * viewport.zoom;
+  const centerY = viewport.y + (node.y + node.height / 2) * viewport.zoom;
+  const compact = width < limits.width || height < limits.height;
+  const frame = {
+    left: centerX - width / 2,
+    top: centerY - height / 2,
+    width,
+    height,
+    transform: `rotate(${node.rotation}deg)`,
+  };
+  const strip = Math.max(width, 280);
+  const controls = compact
+    ? {
+        left: centerX - strip / 2,
+        top: centerY + height / 2 + 8,
+        width: strip,
+        transform: `rotate(${node.rotation}deg)`,
+        transformOrigin: `50% ${-(height / 2 + 8)}px`,
+      }
+    : frame;
+  return { frame, compact, controls };
+}
+
+export { COMPACT };
 
 const VOLUME_KEY = 'refthing.mediaVolume';
 
@@ -63,12 +99,16 @@ type MediaPlayerProps = {
  * deselecting only PAUSES it: the position stays, and selecting it again
  * shows it exactly as left, paused, until the user presses play.
  *
- * While selected, controls fade in one by one as the pointer nears each.
- * Video: play in the centre, a scrub bar, volume / loop / fullscreen.
+ * While selected, the controls come up together, as one section, whenever
+ * the pointer is over the item (or its strip of controls) and go together
+ * when it leaves — never one by one as the pointer passes each.
+ * Video: one bar along the bottom — play, the scrub bar and time, volume,
+ * loop, fullscreen. The picture keeps its own proportions in any frame.
  * Audio, for ears: a playhead through the waveform that is itself the seek
  * control (drag it; its time shows to the millisecond), and a transport with
- * millisecond time. Only a selected item has any of these. The item body stays free: it still moves and resizes
- * while it plays.
+ * millisecond time beside volume and loop. Only a selected item has any of
+ * these. The item body stays free: it still moves and resizes while it
+ * plays.
  */
 export function MediaPlayer({
   node,
@@ -93,6 +133,10 @@ export function MediaPlayer({
     if (element.paused) void element.play().catch(() => undefined);
     else element.pause();
   };
+  // The item's frame and the controls' own box: near either, they show.
+  const zone = useRef<HTMLDivElement>(null);
+  const controls = useRef<HTMLDivElement>(null);
+  const shown = useProximityReveal([zone, controls], scrubbing, SECTION_REVEAL_PX);
 
   // The App's handle is the selected player's; losing the selection pauses.
   useEffect(() => {
@@ -156,13 +200,9 @@ export function MediaPlayer({
     return () => cancelAnimationFrame(frame);
   }, [playing]);
 
-  const width = node.width * viewport.zoom;
-  const height = node.height * viewport.zoom;
-  const centerX = viewport.x + (node.x + node.width / 2) * viewport.zoom;
-  const centerY = viewport.y + (node.y + node.height / 2) * viewport.zoom;
   const isVideo = node.kind === 'video';
-  const limits = COMPACT[isVideo ? 'video' : 'audio'];
-  const compact = width < limits.width || height < limits.height;
+  const layout = sectionLayout(node, viewport, COMPACT[isVideo ? 'video' : 'audio']);
+  const { frame, compact } = layout;
   const fraction = duration > 0 ? Math.min(1, time / duration) : 0;
 
   const mediaEvents = {
@@ -204,26 +244,11 @@ export function MediaPlayer({
     setTime(element.currentTime);
   };
 
-  const playButton = (big: boolean) => (
-    <button
-      className={`media-button ${big ? 'big' : ''}`}
-      type="button"
-      aria-label={playing ? 'Pause' : 'Play'}
-      title={playing ? 'Pause' : 'Play'}
-      // The second click of a double-click is the double-click's.
-      onClick={(event) => {
-        if (event.detail <= 1) toggle();
-      }}
-    >
-      <Icon name={playing ? 'pause' : 'play'} size={big ? 20 : 15} />
-    </button>
-  );
-
-  const volumeAndLoop = (
+  const volumeAndLoop = (flat: boolean) => (
     <>
       <Control className="media-volume">
         <button
-          className="media-button"
+          className={`media-button ${flat ? 'flat' : ''}`}
           type="button"
           aria-label={muted || volume === 0 ? 'Unmute' : 'Mute'}
           title={muted || volume === 0 ? 'Unmute' : 'Mute'}
@@ -249,7 +274,7 @@ export function MediaPlayer({
       </Control>
       <Control className="media-loop">
         <button
-          className="media-button"
+          className={`media-button ${flat ? 'flat' : ''}`}
           type="button"
           aria-pressed={loop}
           aria-label="Loop"
@@ -262,65 +287,47 @@ export function MediaPlayer({
     </>
   );
 
+  // Video: everything in one bar along the bottom.
   const videoControls = (
-    <>
-      <Control className={`media-play ${compact ? '' : 'center'}`}>{playButton(!compact)}</Control>
-      <Control className="media-scrub" pinned={scrubbing}>
-        <Scrubber
-          fraction={fraction}
-          rotation={node.rotation}
-          onSeek={seekTo}
-          onScrub={setScrubbing}
-        />
-        <span className="media-time">
-          {formatTime(time)} / {formatTime(duration)}
-        </span>
-      </Control>
-      <div className="media-corner">
-        {volumeAndLoop}
-        <Control className="media-fullscreen">
-          <button
-            className="media-button"
-            type="button"
-            aria-label="Fullscreen"
-            title="Fullscreen"
-            onClick={() => void media.current?.requestFullscreen?.().catch(() => undefined)}
-          >
-            <Icon name="fullscreen" size={15} />
-          </button>
-        </Control>
-      </div>
-    </>
+    <Control className="media-bar">
+      <PlayButton playing={playing} flat onToggle={toggle} />
+      <Scrubber
+        fraction={fraction}
+        rotation={node.rotation}
+        onSeek={seekTo}
+        onScrub={setScrubbing}
+      />
+      <span className="media-time">
+        {formatTime(time)} / {formatTime(duration)}
+      </span>
+      {volumeAndLoop(true)}
+      <button
+        className="media-button flat"
+        type="button"
+        aria-label="Fullscreen"
+        title="Fullscreen"
+        onClick={() => void media.current?.requestFullscreen?.().catch(() => undefined)}
+      >
+        <Icon name="fullscreen" size={15} />
+      </button>
+    </Control>
   );
 
   const transport = (
     <Control className="media-transport">
-      {playButton(false)}
+      <PlayButton playing={playing} onToggle={toggle} />
       <span className="media-time precise">
         {formatPrecise(time)}
         <span className="media-time-total">/ {formatPrecise(duration)}</span>
       </span>
     </Control>
   );
-  const audioControls = compact ? (
+  const audioControls = (
     <>
       {transport}
-      <div className="media-corner">{volumeAndLoop}</div>
-    </>
-  ) : (
-    <>
-      {transport}
-      <div className="media-corner bottom">{volumeAndLoop}</div>
+      <div className={`media-corner ${compact ? '' : 'bottom'}`}>{volumeAndLoop(false)}</div>
     </>
   );
-
-  const frame = {
-    left: centerX - width / 2,
-    top: centerY - height / 2,
-    width,
-    height,
-    transform: `rotate(${node.rotation}deg)`,
-  };
 
   return (
     <>
@@ -354,21 +361,17 @@ export function MediaPlayer({
         />
       )}
       {selected && (
+        // What the pointer comes near to bring the controls up: the item.
+        <div ref={zone} className="media-zone" style={frame} />
+      )}
+      {selected && (
         // The controls ride the item: same centre, size and rotation; in
-        // compact mode a strip under it instead.
+        // compact mode a strip under it instead. They show and hide as one.
         <div
+          ref={controls}
           className={`media-controls ${node.kind} ${compact ? 'compact' : ''}`}
-          style={
-            compact
-              ? {
-                  left: centerX - Math.max(width, 280) / 2,
-                  top: centerY + height / 2 + 8,
-                  width: Math.max(width, 280),
-                  transform: `rotate(${node.rotation}deg)`,
-                  transformOrigin: `50% ${-(height / 2 + 8)}px`,
-                }
-              : frame
-          }
+          data-revealed={shown}
+          style={layout.controls}
         >
           {isVideo ? videoControls : audioControls}
         </div>
@@ -377,33 +380,65 @@ export function MediaPlayer({
   );
 }
 
-/** One control, revealed on its own when the pointer comes near it. */
-function Control({
+/** One group of controls in a section (`.media-controls`, which shows and
+ *  hides them all at once). */
+export function Control({
   className,
-  pinned = false,
   children,
+  onMenu,
 }: {
   className: string;
-  pinned?: boolean;
   children: ReactNode;
+  /** A right-click on it opens the item's menu here (else nothing). */
+  onMenu?: (client: { x: number; y: number }) => void;
 }) {
-  const element = useRef<HTMLFieldSetElement>(null);
-  const shown = useProximityReveal(element, pinned, CONTROL_REVEAL_PX);
   return (
     <fieldset
-      ref={element}
       className={`media-control ${className}`}
-      data-revealed={shown}
       // Presses on a control are the control's: never a move, never a
       // canvas press, never a new selection.
       onPointerDown={(event) => event.stopPropagation()}
       onDoubleClick={(event) => event.stopPropagation()}
-      onContextMenu={(event) => event.stopPropagation()}
+      onContextMenu={(event) => {
+        event.stopPropagation();
+        if (!onMenu) return;
+        event.preventDefault();
+        onMenu({ x: event.clientX, y: event.clientY });
+      }}
     >
       {children}
     </fieldset>
   );
 }
+
+/** Play / pause. `flat`: inside a bar, which is the glass. */
+export function PlayButton({
+  playing,
+  flat = false,
+  onToggle,
+}: {
+  playing: boolean;
+  flat?: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <button
+      className={`media-button ${flat ? 'flat' : ''}`}
+      type="button"
+      aria-label={playing ? 'Pause' : 'Play'}
+      title={playing ? 'Pause' : 'Play'}
+      // The second click of a double-click is the double-click's.
+      onClick={(event) => {
+        if (event.detail <= 1) onToggle();
+      }}
+    >
+      <Icon name={playing ? 'pause' : 'play'} size={15} />
+    </button>
+  );
+}
+
+/** The section's reveal (export for the other players: GIFs). */
+export { SECTION_REVEAL_PX };
 
 /** Pointer → 0–1 along an element's own axis (rotation-aware: the pointer
  *  is projected onto the turned item's x axis). */
@@ -441,17 +476,24 @@ function useSeekDrag(
   };
 }
 
-/** The video scrub bar. */
-function Scrubber({
+/** The scrub bar (video, GIFs). `step`: what an arrow key moves, as a
+ *  fraction (a GIF steps a frame). */
+export function Scrubber({
   fraction,
   rotation,
   onSeek,
   onScrub,
+  step = 0.05,
+  label = 'Seek',
+  valueText,
 }: {
   fraction: number;
   rotation: number;
   onSeek: (fraction: number) => void;
   onScrub: (scrubbing: boolean) => void;
+  step?: number;
+  label?: string;
+  valueText?: string;
 }) {
   const drag = useSeekDrag(rotation, onSeek, onScrub);
   return (
@@ -459,16 +501,17 @@ function Scrubber({
       className="media-track"
       role="slider"
       tabIndex={0}
-      aria-label="Seek"
+      aria-label={label}
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={Math.round(fraction * 100)}
+      aria-valuetext={valueText}
       {...drag}
       onKeyDown={(event) => {
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
           event.preventDefault();
           event.stopPropagation();
-          onSeek(fraction + (event.key === 'ArrowLeft' ? -0.05 : 0.05));
+          onSeek(fraction + (event.key === 'ArrowLeft' ? -step : step));
         }
       }}
     >

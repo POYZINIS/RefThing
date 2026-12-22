@@ -62,6 +62,100 @@ export function splitPng(width, height, left, right) {
 }
 
 /**
+ * An animated GIF of solid frames, one per colour of `colors` (at most 4
+ * [r, g, b]), each shown `delayCs` hundredths of a second, looping. Written
+ * as "uncompressed" LZW (a clear code every two pixels keeps codes 3 bits)
+ * — fixtures need no encoder.
+ */
+export function animatedGif(width, height, colors, delayCs = 20) {
+  const u16 = (value) => [value & 0xff, value >> 8];
+  const palette = [...colors, [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]].slice(0, 4);
+  const bytes = [
+    ...Buffer.from('GIF89a', 'ascii'),
+    ...u16(width),
+    ...u16(height),
+    0xf1, // global table of 4 colours
+    0,
+    0,
+    ...palette.flat(),
+    // Loop forever (NETSCAPE2.0).
+    0x21,
+    0xff,
+    0x0b,
+    ...Buffer.from('NETSCAPE2.0', 'ascii'),
+    0x03,
+    0x01,
+    0,
+    0,
+    0,
+  ];
+  colors.slice(0, 4).forEach((_, index) => {
+    bytes.push(0x21, 0xf9, 0x04, 0x04, ...u16(delayCs), 0, 0);
+    bytes.push(0x2c, 0, 0, 0, 0, ...u16(width), ...u16(height), 0);
+    // LZW, minimum code size 2: clear = 4, end = 5, codes 3 bits wide.
+    const codes = [];
+    for (let pixel = 0; pixel < width * height; pixel += 1) {
+      if (pixel % 2 === 0) codes.push(4);
+      codes.push(index);
+    }
+    codes.push(5);
+    const packed = [];
+    let buffer = 0;
+    let bits = 0;
+    for (const code of codes) {
+      buffer |= code << bits;
+      bits += 3;
+      while (bits >= 8) {
+        packed.push(buffer & 0xff);
+        buffer >>= 8;
+        bits -= 8;
+      }
+    }
+    if (bits > 0) packed.push(buffer & 0xff);
+    bytes.push(2);
+    for (let offset = 0; offset < packed.length; offset += 255) {
+      const block = packed.slice(offset, offset + 255);
+      bytes.push(block.length, ...block);
+    }
+    bytes.push(0);
+  });
+  bytes.push(0x3b);
+  return Buffer.from(bytes);
+}
+
+/**
+ * A PDF whose pages are solid colours: `pages` [{width, height, color}]
+ * (points; color [r, g, b] 0–255), each page its own size. Written by hand
+ * with a correct cross-reference table — fixtures need no PDF library.
+ */
+export function solidPdf(pages) {
+  const objects = [];
+  const pageIds = pages.map((_, index) => 3 + index * 2);
+  objects[1] = '<< /Type /Catalog /Pages 2 0 R >>';
+  objects[2] = `<< /Type /Pages /Kids [${pageIds.map((id) => `${id} 0 R`).join(' ')}] /Count ${pages.length} >>`;
+  pages.forEach(({ width, height, color }, index) => {
+    const id = pageIds[index];
+    const [r, g, b] = color.map((channel) => (channel / 255).toFixed(3));
+    const content = `${r} ${g} ${b} rg 0 0 ${width} ${height} re f`;
+    objects[id] =
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${width} ${height}] /Contents ${id + 1} 0 R /Resources << >> >>`;
+    objects[id + 1] = `<< /Length ${content.length} >>\nstream\n${content}\nendstream`;
+  });
+  let body = '%PDF-1.4\n';
+  const offsets = [];
+  for (let id = 1; id < objects.length; id += 1) {
+    offsets[id] = body.length;
+    body += `${id} 0 obj\n${objects[id]}\nendobj\n`;
+  }
+  const xref = body.length;
+  body += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
+  for (let id = 1; id < objects.length; id += 1)
+    body += `${String(offsets[id]).padStart(10, '0')} 00000 n \n`;
+  body += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(body, 'latin1');
+}
+
+/**
  * Create an isolated board: `images` [{name, x, y, width, height, color}],
  * `notes` [{x, y, width, height, text}], `files` [{name, x, y, buffer}].
  * Returns { boardId, name, ids }.

@@ -1,10 +1,12 @@
 import type { BlobInfo, Item } from '@/api/client';
 import { features } from '@/features';
+import { PDF_MIME } from '@/pdf/pages';
 import type { SpriteKind } from './types';
 
 /**
  * How an item draws. The item's `type` (set by the server's type handler)
- * picks the family; the blob refines it (image/gif animates). A media or
+ * picks the family; the blob refines it (image/gif animates, a file that is
+ * a PDF shows its pages). A media or
  * plugin type whose feature flag is off degrades to a plain file card.
  */
 export function itemKind(item: Pick<Item, 'type'>, blob: BlobInfo | undefined): SpriteKind {
@@ -23,6 +25,12 @@ export function itemKind(item: Pick<Item, 'type'>, blob: BlobInfo | undefined): 
       return 'colorwheel';
     case 'vst':
       return features.vst ? 'vst' : 'file';
+    case 'youtube':
+      return features.youtube ? 'youtube' : 'file';
+    case 'file':
+      return features.pdf && blob?.mime_type === PDF_MIME ? 'pdf' : 'file';
+    case 'stroke':
+      return 'stroke';
     default:
       return 'file';
   }

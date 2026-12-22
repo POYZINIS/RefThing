@@ -2330,9 +2330,108 @@ body.orbiting-view * {
   transition: opacity 160ms var(--ease-out);
 }
 
+/* A YouTube video, playing: the embed over the item. It takes the pointer
+   (it is YouTube's own player), so it sits above the selection shell; the
+   clip's bar rides under it. */
+.live-media--youtube {
+  z-index: calc(var(--z-media-controls) - 1);
+  border: 0;
+  background: #000;
+}
+
+/* The clip bar's in / out points: a label and a time, set by a click. */
+.media-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  color: var(--media-ink);
+  background: rgb(255 255 255 / 8%);
+  font: inherit;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms var(--ease-out);
+}
+
+.media-chip:hover:not(:disabled) {
+  background: rgb(255 255 255 / 16%);
+}
+
+.media-chip:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.media-chip-label {
+  color: rgb(243 246 250 / 62%);
+  font-size: 11px;
+}
+
+.youtube-time {
+  flex: 1;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+/* A PDF's page bar: previous, the pages, which page (click to type one), next. */
+.media-spacer {
+  flex: 1;
+}
+
+.media-button.flat:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.media-button.flat:disabled:active {
+  transform: none;
+}
+
+.pdf-page {
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 11px;
+  cursor: text;
+  transition: background-color 140ms var(--ease-out);
+}
+
+.pdf-page:hover {
+  background: rgb(255 255 255 / 10%);
+}
+
+.pdf-page-input {
+  flex: none;
+  width: 58px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid rgb(255 255 255 / 22%);
+  border-radius: 6px;
+  color: var(--media-ink);
+  background: rgb(255 255 255 / 8%);
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+}
+
+.pdf-page-input:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
 /* Media controls: dark glass that reads on any frame, like a player's own
-   chrome — the same in both themes. Each control fades in on its own when
-   the pointer comes near it (useProximityReveal). */
+   chrome — the same in both themes. They come up together, as one section,
+   while the pointer is over the item or near its strip (useProximityReveal
+   on both), and go together. */
 .media-controls {
   position: absolute;
   z-index: var(--z-media-controls);
@@ -2355,12 +2454,63 @@ body.orbiting-view * {
 /* Hidden controls let the pointer through: a click where nothing shows is
    a click on the item (select, move, double-click to play). They fade out
    faster than they fade in. */
-/* Keyboard focus pins a control; a mouse click (which also focuses) does
-   not, or clicking play would leave the button stuck on screen. */
-.media-control[data-revealed="false"]:not(:has(:focus-visible), :hover) {
+/* Keyboard focus pins the section; a mouse click (which also focuses) does
+   not, or clicking play would leave the bar stuck on screen. */
+.media-controls[data-revealed="false"]:not(:has(:focus-visible)) .media-control {
   opacity: 0;
   pointer-events: none;
   transition-duration: 90ms;
+}
+
+/* The item's frame, for the reveal to measure: never in the pointer's way. */
+.media-zone {
+  position: absolute;
+  pointer-events: none;
+  transform-origin: center;
+}
+
+/* One bar along the bottom (video, GIFs): play, the scrub bar and time, and
+   whatever else the player has — one glass pill, its buttons flat on it. */
+.media-bar {
+  right: 10px;
+  bottom: 10px;
+  left: 10px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 36px;
+  padding: 0 6px;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 999px;
+  background: var(--media-glass);
+  box-shadow: 0 4px 14px rgb(0 0 0 / 28%);
+  backdrop-filter: blur(12px);
+}
+
+.media-bar .media-track {
+  margin: 0 6px;
+}
+
+.media-bar .media-time {
+  margin-right: 4px;
+}
+
+.media-bar .media-control {
+  position: relative;
+}
+
+/* On a bar the bar is the glass: buttons are just their icons. */
+.media-button.flat {
+  width: 28px;
+  height: 28px;
+  border-color: transparent;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+}
+
+.media-button.flat:hover {
+  background: rgb(255 255 255 / 12%);
 }
 
 .media-button {
@@ -2388,11 +2538,6 @@ body.orbiting-view * {
   transform: scale(0.94);
 }
 
-.media-button.big {
-  width: 46px;
-  height: 46px;
-}
-
 .media-button[aria-pressed="true"] {
   color: #16201a;
   background: var(--color-accent);
@@ -2401,18 +2546,6 @@ body.orbiting-view * {
 
 :root[data-theme="light"] .media-button[aria-pressed="true"] {
   color: #fff;
-}
-
-.media-play.center {
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-}
-
-.media-play.left {
-  top: 50%;
-  left: 12px;
-  transform: translateY(-50%);
 }
 
 /* ------------------------------------------------ audio, for the ear
@@ -2537,22 +2670,6 @@ body.orbiting-view * {
 .media-corner.bottom {
   top: auto;
   bottom: 10px;
-}
-
-.media-scrub {
-  right: 10px;
-  bottom: 10px;
-  left: 10px;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 30px;
-  padding: 0 12px;
-  border: 1px solid rgb(255 255 255 / 12%);
-  border-radius: 999px;
-  background: var(--media-glass);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 28%);
-  backdrop-filter: blur(12px);
 }
 
 /* The track's hit area is taller than the line it draws. */
@@ -2699,12 +2816,7 @@ body.orbiting-view * {
   transform: none;
 }
 
-.media-controls.compact .media-button.big {
-  width: 32px;
-  height: 32px;
-}
-
-.media-controls.compact .media-scrub {
+.media-controls.compact .media-bar {
   flex: 1;
   min-width: 0;
 }
@@ -2795,4 +2907,107 @@ body.orbiting-view * {
     border-top-color: var(--color-accent-line);
     border-right-color: var(--color-accent);
   }
+}
+
+/* ---------------------------------------------------------------- drawing
+   The draw tool's options (while it is on), under the board's corner, and a
+   selected line's joints. */
+
+.draw-toolbar {
+  position: absolute;
+  top: 56px;
+  left: 12px;
+  z-index: var(--z-chrome);
+}
+
+:root[data-shell="desktop"] .draw-toolbar {
+  top: 54px;
+}
+
+/* A line's look, drawn in its button: its dash, or its weight. */
+.line-sample {
+  display: block;
+  width: 16px;
+  height: 0;
+  border-top: 2px solid currentColor;
+}
+
+.line-sample[data-dash="dashed"] {
+  border-top-style: dashed;
+}
+
+.line-sample[data-dash="dotted"] {
+  border-top-style: dotted;
+  border-top-width: 3px;
+}
+
+.draw-swatch {
+  width: 18px;
+  height: 18px;
+  flex: none;
+  margin: 0 2px;
+  padding: 0;
+  border: 1px solid var(--color-line-strong);
+  border-radius: 50%;
+  transition:
+    transform 140ms var(--ease-out),
+    box-shadow 140ms var(--ease-out);
+}
+
+.draw-swatch:hover {
+  transform: scale(1.1);
+}
+
+.draw-swatch[aria-pressed="true"] {
+  box-shadow: 0 0 0 2px var(--color-accent);
+}
+
+/* The board's ink: half dark, half light (it follows the theme). */
+.draw-swatch.ink {
+  background: linear-gradient(135deg, #1a2333 50%, #eef2f7 50%);
+}
+
+.draw-swatch:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 3px;
+}
+
+.stroke-joints {
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-selection) + 1);
+  pointer-events: none;
+}
+
+.stroke-joint {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  padding: 0;
+  border: 1.5px solid var(--color-accent);
+  border-radius: 50%;
+  background: var(--panel-solid);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 25%);
+  cursor: move;
+  pointer-events: auto;
+  touch-action: none;
+  transition: transform 120ms var(--ease-out);
+}
+
+.stroke-joint.end {
+  width: 12px;
+  height: 12px;
+  margin: -6px 0 0 -6px;
+  background: var(--color-accent);
+}
+
+.stroke-joint:hover,
+.stroke-joints[data-dragging="true"] .stroke-joint:active {
+  transform: scale(1.25);
+}
+
+.stroke-joint:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
 }

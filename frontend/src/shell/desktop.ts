@@ -39,7 +39,7 @@ type TauriGlobal = {
   event?: {
     listen(name: string, handler: (event: { payload: unknown }) => void): Promise<() => void>;
   };
-  opener?: { openPath(path: string): Promise<void> };
+  opener?: { openPath(path: string): Promise<void>; openUrl(url: string): Promise<void> };
 };
 
 const tauri = (globalThis as { __TAURI__?: TauriGlobal }).__TAURI__;
@@ -143,6 +143,17 @@ export async function openInDefaultApp(path: string): Promise<void> {
   const opener = tauri?.opener;
   if (!opener) throw new Error('not on the desktop');
   await opener.openPath(path);
+}
+
+/** A web page in the default browser (the desktop lets the page open a
+ *  video's YouTube page only), else a new tab. */
+export async function openWebPage(url: string): Promise<void> {
+  const opener = tauri?.opener;
+  if (opener) {
+    await opener.openUrl(url);
+    return;
+  }
+  window.open(url, '_blank', 'noopener');
 }
 
 // ------------------------------------------------------------ board files

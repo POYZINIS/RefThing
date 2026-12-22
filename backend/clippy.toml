@@ -1,0 +1,3 @@
+# Proper names clippy's doc_markdown lint would otherwise take for code.
+# ".." keeps clippy's own list (GitHub, JavaScript, ...).
+doc-valid-idents = ["YouTube", ".."]

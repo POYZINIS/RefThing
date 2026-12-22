@@ -321,6 +321,42 @@ export async function ingestFiles(
   });
 }
 
+/** What `items:fetch` downloaded, and the addresses it could not. */
+export interface FetchResponse extends IngestResponse {
+  failed: Array<{ url: string; reason: string }>;
+}
+
+/** Addresses dragged in from a web browser: the server downloads each and
+ *  lands it like a dropped file, from `at` (world) on. */
+export function fetchUrls(
+  boardId: string,
+  urls: string[],
+  at?: { x: number; y: number },
+): Promise<FetchResponse> {
+  return request<FetchResponse>(`/api/boards/${boardId}/items:fetch`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ urls, x: at?.x, y: at?.y }),
+  });
+}
+
+/** What the server found out about a YouTube video: its title, and its
+ *  thumbnail stored as a blob (either may be missing — offline, say). */
+export interface ResolvedVideo {
+  id: string;
+  title: string | null;
+  author: string | null;
+  thumb: BlobInfo | null;
+}
+
+export function resolveYoutube(id: string): Promise<ResolvedVideo> {
+  return request<ResolvedVideo>('/api/youtube:resolve', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id }),
+  });
+}
+
 /** What `POST /api/boards:import` brought across into its new board. */
 export interface ImportResult {
   board_id: string;

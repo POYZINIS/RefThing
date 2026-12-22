@@ -26,8 +26,19 @@ the canvas interleaves both kinds, a new item or note lands at
 
 **Item metadata keys written by the app** (merge-patched, see below):
 `flip_x` / `flip_y` (bool, mirrored about the item's own axes), `opacity`
-(0–1). The pyramid job merges `dominant_colors` and `phash` into the same
-object. Updates are RFC 7396 merge patches (SQLite `json_patch`): named keys
+(0–1). Per type: `pdf` `{ page, aspect }` on a PDF `file` item (the page
+shown; the first page's width / height, recorded once when the box was
+fitted to it); `youtube` `{ id, start, end, title }` on a `youtube` item
+(the video and the clip of it that plays, in seconds, `null` = its own
+start / end); `stroke` on a `stroke` item (a drawn line: its joints as
+fractions of its box, `width`, `color` or `null` for the theme's ink,
+`dash`, `start` / `end` arrowheads, `smooth`, `bone` — the joints' rest
+spacing — and `from` / `to`: `{ id, u, v }`, the node an end is joined to
+and the point in that node's box, or absent). `youtube` and `stroke`
+items have no blob of their own (a `youtube` item's blob, when it has one,
+is its thumbnail); like `palette` / `colorwheel` / `vst` they are made
+with a `restore_item` op. The pyramid job merges `dominant_colors` and
+`phash` into the same object. Updates are RFC 7396 merge patches (SQLite `json_patch`): named keys
 are set, `null` deletes a key, all other keys are kept — so a client never
 wipes pipeline data.
 | `tags` / `item_tags` | Case-insensitive unique tag names (`UNIQUE COLLATE NOCASE`) plus the many-to-many join table. |

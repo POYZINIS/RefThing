@@ -1,11 +1,20 @@
 import type { Container, Texture } from 'pixi.js';
+import type { StrokeFrame } from './StrokeRenderer';
 import type { BoardNode } from './types';
 
 export type RenderFrame = {
   texture?: Texture;
+  /** `contain`: the texture keeps its own proportions inside the node's
+   *  box, on black (a video's poster) or on `backdrop` (a PDF's page, on
+   *  paper); otherwise it fills the box. */
+  fit?: 'contain';
+  /** The colour around a contained texture (default black). */
+  backdrop?: number;
   grayscale?: boolean;
   /** Hidden while a DOM surface stands in for it (the note being edited). */
   hidden?: boolean;
+  /** Drawn lines: their joints where their joined nodes put them. */
+  stroke?: StrokeFrame;
 };
 
 export interface NodeRenderer {

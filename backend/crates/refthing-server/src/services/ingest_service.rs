@@ -163,28 +163,7 @@ pub async fn store_blob(state: &AppState, mut multipart: Multipart) -> AppResult
         if !blob.mime.starts_with("image/") {
             return Err(AppError::UnsupportedMedia(blob.mime));
         }
-        let stored = state.blob_store.path(&blob.hash);
-        let dims = tokio::task::spawn_blocking(move || {
-            crate::jobs::pyramid::probe_dimensions(&stored).ok()
-        })
-        .await
-        .ok()
-        .flatten();
-        let byte_size = i64::try_from(blob.byte_size)
-            .map_err(|error| AppError::BadRequest(format!("blob too large: {error}")))?;
-        sqlx::query(
-            "INSERT OR IGNORE INTO blobs \
-                 (hash, original_filename, mime_type, byte_size, width, height) \
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&blob.hash)
-        .bind(filename.as_deref())
-        .bind(&blob.mime)
-        .bind(byte_size)
-        .bind(dims.map(|(width, _)| i64::from(width)))
-        .bind(dims.map(|(_, height)| i64::from(height)))
-        .execute(&state.pools.write)
-        .await?;
+        register_image(state, filename.as_deref(), &blob).await?;
         return Ok(StoredBlob {
             hash: blob.hash,
             mime_type: blob.mime,
@@ -192,6 +171,38 @@ pub async fn store_blob(state: &AppState, mut multipart: Multipart) -> AppResult
         });
     }
     Err(AppError::BadRequest("no file part".to_string()))
+}
+
+/// Records a stored image in the blob registry (idempotent), with its size
+/// read from its header, and no item or derivatives: a model's texture, a
+/// video link's thumbnail (small enough to draw as it is).
+pub(crate) async fn register_image(
+    state: &AppState,
+    filename: Option<&str>,
+    blob: &BlobRef,
+) -> AppResult<Option<(u32, u32)>> {
+    let stored = state.blob_store.path(&blob.hash);
+    let dims =
+        tokio::task::spawn_blocking(move || crate::jobs::pyramid::probe_dimensions(&stored).ok())
+            .await
+            .ok()
+            .flatten();
+    let byte_size = i64::try_from(blob.byte_size)
+        .map_err(|error| AppError::BadRequest(format!("blob too large: {error}")))?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO blobs \
+             (hash, original_filename, mime_type, byte_size, width, height) \
+         VALUES (?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&blob.hash)
+    .bind(filename)
+    .bind(&blob.mime)
+    .bind(byte_size)
+    .bind(dims.map(|(width, _)| i64::from(width)))
+    .bind(dims.map(|(_, height)| i64::from(height)))
+    .execute(&state.pools.write)
+    .await?;
+    Ok(dims)
 }
 
 /// Where a committed file lands on its board.

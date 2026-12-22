@@ -16,6 +16,9 @@ export const DEFAULT_BINDINGS_TOML = `
 constrain = ["shift"]          # aspect toggle, 45deg rotate snap, axis-locked move
 center = ["alt"]               # scale from the center
 snap_move = ["shift", "space"] # snap to other nodes' edges/centers while moving
+# Drawing from one plugin to another connects them (a cable); with this
+# held it draws a line between them instead.
+draw_line = ["shift"]
 
 # Pointer presses. target: item (unselected node), empty (bare canvas),
 # selection (body of the selection box), handle (one of its 8 zones), any.
@@ -114,6 +117,14 @@ target = "swatch"
 button = "left"
 target = "port"
 
+# The draw tool (the pen by the colour wheel's button, or keys.draw_tool):
+# while it is on, a drag draws a line (target "draw" = anywhere on the
+# board). A line drawn from a node or to one is joined to it.
+[actions.draw]
+button = "left"
+target = "draw"
+optional = ["shift"]
+
 # Double-clicks, by what is under the pointer.
 [double_click]
 note = "enter_note_edit"
@@ -122,7 +133,16 @@ item = "zoom_to_item"
 empty = "zoom_to_fit"
 # Phase 11: video/audio go Live (a player over the item); files open.
 media = "play_media"
+# GIFs play on their own: the double-click pauses (and plays) one.
+gif = "play_media"
+# YouTube videos: the double-click plays one, in its embed over it (its
+# bar sets the clip's in and out points); again, it pauses.
+youtube = "play_media"
 file = "open_file"
+# PDFs show their pages in place: the double-click zooms in to read the page
+# (again to return), as on an image. "open_file" opens it in the PDF reader
+# instead (that's also in its right-click menu).
+pdf = "zoom_to_item"
 # 3D models: orbit mode (drag turns the camera, wheel moves it in and out).
 model = "orbit_model"
 # Plugins: a plugin's editor needs no gesture — it is live in its node
@@ -183,9 +203,20 @@ key = "Escape"
 [keys.play_pause]
 key = " "
 
+# A lone selected PDF: the page after, the page before.
+[keys.next_page]
+key = "PageDown"
+
+[keys.previous_page]
+key = "PageUp"
+
 [keys.add_files]
 key = "o"
 modifiers = ["primary"]
+
+# The draw tool on / off (Escape also puts it away).
+[keys.draw_tool]
+key = "p"
 
 [keys.find]
 key = "f"
@@ -211,7 +242,8 @@ export type PressTarget =
   | 'orbit'
   | 'model'
   | 'swatch'
-  | 'port';
+  | 'port'
+  | 'draw';
 export type PressAction =
   | 'pan'
   | 'drag_zoom'
@@ -228,7 +260,8 @@ export type PressAction =
   | 'orbit_pan'
   | 'orbit_view'
   | 'pull_color'
-  | 'connect';
+  | 'connect'
+  | 'draw';
 export type KeyAction =
   | 'delete'
   | 'group'
@@ -245,12 +278,18 @@ export type KeyAction =
   | 'find'
   | 'bold'
   | 'italic'
-  | 'play_pause';
+  | 'play_pause'
+  | 'next_page'
+  | 'previous_page'
+  | 'draw_tool';
 export type DoubleClickTarget =
   | 'note'
   | 'group'
   | 'item'
   | 'media'
+  | 'gif'
+  | 'youtube'
+  | 'pdf'
   | 'model'
   | 'file'
   | 'vst'
@@ -265,7 +304,12 @@ type PressBinding = {
 type KeyBinding = { keys: string[]; modifiers: Modifier[]; optional: Modifier[] };
 
 export type Bindings = {
-  gesture: { constrain: Modifier[]; center: Modifier[]; snapMove: Modifier[] };
+  gesture: {
+    constrain: Modifier[];
+    center: Modifier[];
+    snapMove: Modifier[];
+    drawLine: Modifier[];
+  };
   press: Partial<Record<PressAction, PressBinding>>;
   keys: Partial<Record<KeyAction, KeyBinding>>;
   doubleClick: Partial<Record<DoubleClickTarget, string>>;
@@ -305,6 +349,7 @@ function build(raw: Raw): Bindings {
       constrain: list<Modifier>(gesture.constrain),
       center: list<Modifier>(gesture.center),
       snapMove: list<Modifier>(gesture.snap_move),
+      drawLine: list<Modifier>(gesture.draw_line),
     },
     press,
     keys,
@@ -417,9 +462,14 @@ export function gestureRoles(
   event: ModifierEvent,
   keyDown: KeyProbe = noKeys,
   table: Bindings = active,
-): { constrain: boolean; center: boolean; snap: boolean } {
+): { constrain: boolean; center: boolean; snap: boolean; drawLine: boolean } {
   const held = heldModifiers(event, keyDown);
   const on = (keys: Modifier[]) => keys.length > 0 && keys.every((key) => held.has(key));
   const snap = on(table.gesture.snapMove);
-  return { constrain: on(table.gesture.constrain), center: on(table.gesture.center), snap };
+  return {
+    constrain: on(table.gesture.constrain),
+    center: on(table.gesture.center),
+    snap,
+    drawLine: on(table.gesture.drawLine),
+  };
 }

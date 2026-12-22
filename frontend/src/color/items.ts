@@ -10,6 +10,8 @@
  * adding one is an undo step like any other.
  */
 import type { Item } from '@/api/client';
+import { STROKE_TYPE } from '@/draw/strokes';
+import { YOUTUBE_TYPE } from '@/media/youtube';
 import { VST_TYPE } from '@/vst/items';
 import {
   BASE_INDEX,
@@ -23,10 +25,11 @@ import {
 
 export const PALETTE_TYPE = 'palette';
 export const WHEEL_TYPE = 'colorwheel';
-const TOOL_TYPES = new Set([PALETTE_TYPE, WHEEL_TYPE, VST_TYPE]);
+const TOOL_TYPES = new Set([PALETTE_TYPE, WHEEL_TYPE, VST_TYPE, YOUTUBE_TYPE, STROKE_TYPE]);
 
-/** Items the board draws: anything with a blob, and the blob-less tools
- *  (the colour items here, and plugins — vst/items.ts). */
+/** Items the board draws: anything with a blob, and the blob-less ones
+ *  (the colour items here, plugins — vst/items.ts —, YouTube videos whose
+ *  thumbnail couldn't be fetched, drawn lines — draw/strokes.ts). */
 export const isBoardItem = (item: Pick<Item, 'blob_hash' | 'type'>) =>
   !!item.blob_hash || TOOL_TYPES.has(item.type);
 
@@ -127,7 +130,7 @@ export function wheelState(metadata: Record<string, unknown>): WheelState {
 export function toolItem(fields: {
   id: string;
   boardId: string;
-  type: typeof PALETTE_TYPE | typeof WHEEL_TYPE | typeof VST_TYPE;
+  type: typeof PALETTE_TYPE | typeof WHEEL_TYPE | typeof VST_TYPE | typeof STROKE_TYPE;
   x: number;
   y: number;
   width: number;

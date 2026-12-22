@@ -39,6 +39,11 @@ const FFMPEG_DECODE_LIMIT: Duration = Duration::from_secs(180);
 /// [`refthing_core::pipeline::waveform::BARS`]-bar envelope).
 const FFMPEG_RATE: &str = "8000";
 
+/// Video posters drawn at the size the video is shown at (rotation and
+/// pixel shape; 0.5.0). Earlier ones (rev 0) used the stored frame, and
+/// are drawn again at startup ([`refit_videos`]).
+pub const VIDEO_POSTER_REV: i64 = 1;
+
 pub struct MediaPosterJob;
 
 #[async_trait]
@@ -54,11 +59,21 @@ impl JobHandler for MediaPosterJob {
             tokio::fs::create_dir_all(parent).await?;
         }
         let (rendered, rev) = if payload.mime.starts_with("video/") {
+            // The frame at the size it is shown at: ffmpeg turns a rotated
+            // clip itself, but keeps non-square pixels — scaled here, so the
+            // poster has the item's proportions (a 4:3 frame of wide pixels
+            // is a 16:9 picture).
+            let shown = crate::item_types::probe_video_size(&original).await;
+            let scale = shown.map(|(width, height)| format!("scale={width}:{height},setsar=1"));
+            let mut output = vec!["-frames:v", "1"];
+            if let Some(filter) = &scale {
+                output.extend(["-vf", filter.as_str()]);
+            }
             // A second in avoids black lead-in frames; very short clips fall
             // back to their first frame.
-            let frame = render(&original, &still, &["-ss", "1"], &["-frames:v", "1"]).await
-                || render(&original, &still, &[], &["-frames:v", "1"]).await;
-            (frame, 0)
+            let frame = render(&original, &still, &["-ss", "1"], &output).await
+                || render(&original, &still, &[], &output).await;
+            (frame, VIDEO_POSTER_REV)
         } else {
             (draw_waveform(&original, &still).await, WAVEFORM_REV)
         };
@@ -239,6 +254,118 @@ pub async fn retype_audio(pools: &Pools, blob_store: &BlobStore) -> Result<u64, 
         changed += items.rows_affected();
     }
     Ok(changed)
+}
+
+/// Videos probed before rotation and pixel shape were read (before 0.5.0)
+/// were sized to their STORED frame: a phone's portrait clip landed as a
+/// landscape box, its poster stretched across it. For each video whose
+/// poster predates [`VIDEO_POSTER_REV`] (and has no poster job waiting):
+/// probe it again; when it is shown at another size, record that size and
+/// reshape the items still at the old proportions (keeping each one's
+/// centre and longest edge — an item resized on purpose is left alone);
+/// then queue its poster again. Without ffprobe nothing changes. Runs at
+/// startup; returns how many items were reshaped.
+///
+/// # Errors
+/// Database failures.
+pub async fn refit_videos(
+    pools: &Pools,
+    blob_store: &BlobStore,
+    jobs: &JobQueue,
+) -> Result<u64, sqlx::Error> {
+    /// An item of the video, its blob hash and type, and its recorded size.
+    type Outdated = (Uuid, String, String, Option<i64>, Option<i64>);
+    let outdated: Vec<Outdated> = sqlx::query_as(
+        "SELECT MIN(i.id), b.hash, b.mime_type, b.width, b.height \
+         FROM items i JOIN blobs b ON b.hash = i.blob_id \
+         WHERE i.type = 'video' \
+           AND NOT EXISTS (SELECT 1 FROM blob_derivatives d WHERE d.blob_hash = b.hash \
+                           AND d.level = 'thumb' AND d.status = 'ready' AND d.rev >= ?) \
+           AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.kind = 'media_poster' \
+                           AND j.status IN ('pending', 'running') \
+                           AND json_extract(j.payload_json, '$.blob_hash') = b.hash) \
+         GROUP BY b.hash",
+    )
+    .bind(VIDEO_POSTER_REV)
+    .fetch_all(&pools.read)
+    .await?;
+    let mut reshaped = 0;
+    let mut queued = false;
+    for (item_id, hash, mime, old_width, old_height) in outdated {
+        let path = blob_store.path(&hash);
+        let Some((width, height)) = crate::item_types::probe_video_size(&path).await else {
+            continue;
+        };
+        let (width, height) = (i64::from(width), i64::from(height));
+        if (old_width, old_height) != (Some(width), Some(height)) {
+            let mut tx = pools.write.begin().await?;
+            sqlx::query("UPDATE blobs SET width = ?, height = ? WHERE hash = ?")
+                .bind(width)
+                .bind(height)
+                .bind(&hash)
+                .execute(&mut *tx)
+                .await?;
+            if let (Some(old_width), Some(old_height)) = (old_width, old_height)
+                && old_width > 0
+                && old_height > 0
+            {
+                #[allow(clippy::cast_precision_loss)]
+                let (old_aspect, aspect) = (
+                    old_width as f64 / old_height as f64,
+                    width as f64 / height as f64,
+                );
+                let items: Vec<(Uuid, f64, f64, f64, f64)> = sqlx::query_as(
+                    "SELECT id, x, y, width, height FROM items \
+                     WHERE blob_id = ? AND type = 'video' AND width > 0 AND height > 0",
+                )
+                .bind(&hash)
+                .fetch_all(&mut *tx)
+                .await?;
+                for (id, x, y, box_width, box_height) in items {
+                    if ((box_width / box_height) / old_aspect - 1.0).abs() > 0.01 {
+                        continue;
+                    }
+                    let (fit_width, fit_height) = refit(box_width, box_height, aspect);
+                    sqlx::query(
+                        "UPDATE items SET x = ?, y = ?, width = ?, height = ? WHERE id = ?",
+                    )
+                    .bind(x + (box_width - fit_width) / 2.0)
+                    .bind(y + (box_height - fit_height) / 2.0)
+                    .bind(fit_width)
+                    .bind(fit_height)
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+                    reshaped += 1;
+                }
+            }
+            tx.commit().await?;
+        }
+        let payload = serde_json::to_value(PyramidPayload {
+            blob_hash: hash,
+            mime,
+            item_id,
+        })
+        .unwrap_or_default();
+        jobs.enqueue("media_poster", payload).await?;
+        queued = true;
+    }
+    if queued {
+        jobs.notify();
+    }
+    Ok(reshaped)
+}
+
+/// A box of `width` × `height` at `aspect` (width / height) instead, its
+/// longest edge kept.
+#[must_use]
+pub fn refit(width: f64, height: f64, aspect: f64) -> (f64, f64) {
+    let long = width.max(height);
+    if aspect >= 1.0 {
+        (long, long / aspect)
+    } else {
+        (long * aspect, long)
+    }
 }
 
 /// Audio whose poster is missing, or was drawn by an older waveform renderer

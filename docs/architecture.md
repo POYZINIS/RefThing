@@ -17,6 +17,10 @@ RefThing/
 │       ├── ui/               # chrome primitives: icons, popover, motion, appearance
 │       ├── shell/            # desktop (Tauri) window bridge — inert in a browser
 │       ├── state/            # zustand stores
+│       ├── color/            # palette / colour wheel items, harmonies, sampling
+│       ├── media/            # YouTube links, clips and the embed's address (pure)
+│       ├── pdf/              # PDF.js: the shared worker, page rendering, page maths
+│       ├── draw/             # drawn lines: strokes, joints, joining to nodes (pure) + the tool's state
 │       ├── vst/              # plugin items: ports, cable rules, board gestures, editors in their nodes
 │       └── api/              # HTTP + WebSocket client for the backend
 ├── sidecar/                  # Node service for Node-only rendering (stub until Phase 11)
@@ -72,8 +76,91 @@ WebSocket (api/ws.ts) is receive-only: other clients' diffs and job events.
   node kind (`canvas/nodes/itemKind.ts`) drawn from a pyramid poster or a
   `CardTextureSource` card. A lone selected video/audio item mounts
   `components/MediaPlayer.tsx`: the media element on the editor rung and
-  custom controls above the selection shell (`--z-media-controls`), each
-  revealed by its own `useProximityReveal`. See `docs/onboarding-new-item-type.md`.
+  custom controls above the selection shell (`--z-media-controls`). The
+  controls are sections that come up together — the whole bottom bar
+  (play / pause, timeline, time, volume) as one, revealed by one
+  `useProximityReveal` over the item or its strip — not one control at a
+  time. Videos keep their own shape: the server sizes the item to the
+  picture as shown (ffprobe's sample aspect ratio and rotation,
+  `item_types.rs` `display_size`; older videos are refitted once at
+  startup, `jobs/media_poster.rs` `refit_videos`), and the sprite fits its
+  texture inside the box (contain) rather than stretching it. A lone
+  selected GIF gets the same bar (`components/GifPlayer.tsx`): play /
+  pause and a scrub bar over the clock `GifTextureSource` keeps per item.
+  See `docs/onboarding-new-item-type.md`.
+- **Pictures dragged in from a web browser.** A browser drag carries the
+  picture's address, not its bytes (`text/html`'s `<img src>`, then
+  `text/uri-list`, then a plain-text address — `state/dropped.ts`). The
+  board sends the addresses to `POST /api/boards/{id}/items:fetch`; the
+  server downloads each one under the rules in `SECURITY.md` → "Dragged
+  addresses" (`services/fetch_service.rs`) and lands it exactly like a
+  dropped file. A YouTube address among them becomes a video instead.
+- **YouTube** (`type = youtube`, `media/youtube.ts`): a blob-less item
+  whose `metadata.youtube` is `{ id, start, end, title }` — the video and
+  the clip of it that plays (in and out points, set from its bar, its
+  menu or a double-click). The blob, when there is one, is the thumbnail
+  the server fetched (`POST /api/youtube:resolve`, `services/youtube.rs`),
+  so the item draws offline and travels in a `.ref`. A note that is only a
+  YouTube link turns into the video; links among other words each get a
+  video under the note, once. Playing is a `youtube-nocookie.com` iframe
+  over the lone selected item (`components/YoutubePlayer.tsx`), driven
+  through YouTube's IFrame API messages and kept inside the clip; the
+  desktop app opens "Watch on YouTube" in the system browser.
+- **PDF** (`file` items whose MIME is `application/pdf` → node kind `pdf`).
+  `pdf/engine.ts` holds pdfjs-dist, imported lazily: one shared PDF.js
+  worker (`pdf/parser.worker.ts`), documents opened by range requests on
+  `/blob/{hash}/full`, an LRU of 8 open documents. Pages are rendered on
+  the main thread (PDF.js paces them by animation frame, one at a time,
+  the urgent first) at the size they are shown, in √2 steps, capped by a
+  pixel budget that follows the device's memory (`pdf/pages.ts`); the
+  next page in the reading direction is rendered ahead.
+  `canvas/nodes/PdfTextureSource.ts` turns those into the item's texture,
+  drawn on white paper inside the box. The box takes the first page's
+  shape once (not an undo step; `metadata.pdf.aspect` records it); the
+  page shown is `metadata.pdf.page` — turned from the page bar under the
+  lone selected PDF (`components/PdfPlayer.tsx`), PageDown / PageUp or the
+  menu, one undo step for a run of turns. Fonts, CMaps and the image
+  decoders come from the app itself (`/pdfjs/…`, the `pdfjsAssets` plugin
+  in `vite.config.ts`); scripting and XFA are off.
+- **Drawing** (`type = stroke`, `draw/strokes.ts`): the draw tool (its
+  button beside the colour wheel's, or `P`; options in
+  `components/DrawToolbar.tsx`) turns the board's left press into a pen
+  (`NodeInteractionController` target `draw`). A drawn path is smoothed by
+  default (resampled, blurred, straightened when it was meant straight),
+  simplified, and laid out as joints no further apart than 64 screen px;
+  it becomes a blob-less `stroke` item whose `metadata.stroke` holds the
+  joints (as fractions of its box), its look (width, colour or the theme's
+  ink, solid / dashed / dotted, arrowheads), and the nodes its ends were
+  drawn on (`from` / `to`: an id and a point in that node's box). The look
+  is changed afterwards from the line's menu.
+  - Joined ends follow their nodes: at render time `pulledJoints` moves
+    each joined end to its anchor and carries the joints between along
+    (each keeps its place along the line and its offset from it); both
+    ends on one node move the line rigidly with it. When the move is
+    committed, `settledStroke` bakes the result into the line in the same
+    undo step, and a bone stretched past twice its length is split
+    (`grow`) — more joints, the chain unbroken.
+  - A line stops short of the nodes its ends are joined to: the path is
+    drawn from where it leaves one node's box to where it reaches the
+    other's, a gap outside each edge (`visiblePath` / `clippedPath`), so
+    an arrowhead points at a node rather than lying over it. Only the
+    drawing is cut — the joints still run to the anchors, so the line
+    keeps following. Presses hit what is drawn (`BoardCanvas.strokeHit`,
+    through the controller's `hits`), and the selected line's end handles
+    sit at its drawn ends. Both ends on one node (a mark drawn on it):
+    nothing is cut.
+  - A line can be moved on its own. While a gesture moves it, an end
+    joined to a node the gesture isn't moving lets go (`loosened`; the
+    canvas is told the shell's gesture through `setGesture`, and knows its
+    own drags); when it's put down, each such end joins the node it lands
+    on, or none (`rejoined`, in the same undo step). Ends joined to nodes
+    moving with it keep them.
+  - Selected alone, a line shows its joints (`components/StrokeJoints.tsx`):
+    drag one to reshape; an end dragged onto a node joins it, off it lets
+    go; a double-click removes an inner joint.
+  - Drawn from one plugin to another, the stroke is a cable
+    (`useVst.connectDrawn`); the bindings' `draw_line` role (Shift) draws
+    the line instead.
 - **3D models** (`type = model`: GLB / glTF / FBX / `.blend`): rendered by
   the client, not the server. `canvas/model/modelWorker.ts` is a Web Worker
   owning one WebGL context (three.js on an OffscreenCanvas): it parses the

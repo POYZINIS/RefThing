@@ -1,6 +1,7 @@
 import type { BatchRequestOp, BoardSnapshot, Group, Item, Note } from '../api/client';
 import { MAX_ZOOM, MIN_ZOOM } from '../canvas/coordinates';
 import type { BoardNode, NodeChange } from '../canvas/nodes/types';
+import { rejoinCopy } from '../draw/strokes';
 import { retargetCable } from '../vst/items';
 
 /**
@@ -19,13 +20,22 @@ const opId: NewId = () => crypto.randomUUID();
  * Copies of plugin items keep their cables: one cabled into a plugin copied
  * with it follows the copy (`ids`: original → copy); otherwise it stays on
  * the original while that is on this board (vst/items.ts `retargetCable`).
+ * Copies of drawn lines join the copies of what they were joined to, and
+ * let go of what wasn't copied (draw/strokes.ts `rejoinCopy`).
  */
 function recable(
   ops: BatchRequestOp[],
   ids: ReadonlyMap<string, string>,
   snapshot: Snapshot,
 ): BatchRequestOp[] {
-  if (!ops.some((op) => op.kind === 'restore_item' && 'vst_to' in op.item.metadata)) return ops;
+  if (
+    !ops.some(
+      (op) =>
+        op.kind === 'restore_item' &&
+        ('vst_to' in op.item.metadata || 'stroke' in op.item.metadata),
+    )
+  )
+    return ops;
   const onBoard = new Set(snapshot.items.map((item) => item.id));
   return ops.map((op) =>
     op.kind === 'restore_item'
@@ -33,7 +43,10 @@ function recable(
           ...op,
           item: {
             ...op.item,
-            metadata: retargetCable(op.item.metadata, ids, (id) => onBoard.has(id)),
+            metadata: rejoinCopy(
+              retargetCable(op.item.metadata, ids, (id) => onBoard.has(id)),
+              ids,
+            ),
           },
         }
       : op,

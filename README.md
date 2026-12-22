@@ -53,6 +53,28 @@ constrain = ["alt"]   # Alt now locks aspect / snaps rotation / locks the move a
 It is read when the app starts; an invalid file is ignored (the defaults
 stay) and a banner shows the parse error.
 
+## On the board
+
+- **Pictures from a web browser:** drag one out of a page onto the board;
+  RefThing downloads it (the drag carries its address, not the picture).
+- **Videos and GIFs** keep their own shape. Selected, a video's or GIF's
+  controls — play / pause, the timeline, sound — come up together while
+  the pointer is over it.
+- **YouTube:** type or paste a YouTube link into a note (a note that is
+  only the link becomes the video), or drag a video's link in. It plays in
+  YouTube's privacy-enhanced (`youtube-nocookie.com`) embed, which cuts
+  tracking; YouTube may still show ads. Set in and out points from its bar,
+  its menu or a double-click to play just a clip of it.
+- **PDFs** show their pages: the page bar under a selected PDF,
+  PageDown / PageUp, or its menu (Go to Page…).
+- **Drawing:** the pen button beside the colour wheel's, or `P`. Lines are
+  smoothed as you draw (the toolbar can turn that off), and a line drawn
+  from one item to another stays joined to both as they move, stopping at
+  their edges. Right-click a line to make it an arrow, dashed or dotted,
+  thicker, another colour; select it to drag its joints, or drag the line
+  itself — it goes where you put it, joined to whatever its ends land on. Drawn from one plugin to another, the line
+  is a cable instead — hold Shift to draw the line.
+
 ## Plugins (VST) — optional, Windows
 
 Boards can hold VST3 instruments and effects as nodes you cable together;

@@ -95,12 +95,7 @@ impl ItemTypeHandler for VideoHandler {
     }
     async fn probe(&self, path: &Path) -> Option<Probe> {
         let info = ffprobe(path).await?;
-        let stream = info["streams"]
-            .as_array()?
-            .iter()
-            .find(|stream| stream["width"].is_u64())?;
-        let width = u32::try_from(stream["width"].as_u64()?).ok()?;
-        let height = u32::try_from(stream["height"].as_u64()?).ok()?;
+        let (width, height) = video_display_size(&info)?;
         Some(Probe {
             width,
             height,
@@ -319,7 +314,10 @@ async fn ffprobe(path: &Path) -> Option<Value> {
                 "-v",
                 "error",
                 "-show_entries",
-                "stream=width,height:format=duration",
+                // Rotation and pixel shape too: the frame as shown, not
+                // as stored (see `display_size`).
+                "stream=width,height,sample_aspect_ratio:stream_tags=rotate:\
+                 stream_side_data=rotation:format=duration",
             ])
             .args(["-of", "json"])
             .arg(path)
@@ -335,6 +333,83 @@ async fn ffprobe(path: &Path) -> Option<Value> {
     serde_json::from_slice(&output.stdout).ok()
 }
 
+/// The size the video at `path` is shown at, or `None` when ffprobe is
+/// missing or can't read it.
+pub(crate) async fn probe_video_size(path: &Path) -> Option<(u32, u32)> {
+    video_display_size(&ffprobe(path).await?)
+}
+
+/// A video file's frame as it is shown, from `ffprobe`'s JSON: the first
+/// stream with a picture, through [`display_size`].
+pub(crate) fn video_display_size(info: &Value) -> Option<(u32, u32)> {
+    info["streams"]
+        .as_array()?
+        .iter()
+        .find(|stream| stream["width"].is_u64())
+        .and_then(display_size)
+}
+
+/// The size a video stream is SHOWN at, which is what the item's box must
+/// match: the stored frame widened (or narrowed) by its pixel shape — an
+/// anamorphic 720×576 with 16:15 pixels shows 768 wide — then turned a
+/// quarter when the file says to show it rotated (phones record portrait
+/// as a landscape frame plus a 90° rotation). Players, and ffmpeg's poster
+/// frame, show it that way.
+#[must_use]
+pub fn display_size(stream: &Value) -> Option<(u32, u32)> {
+    let width = u32::try_from(stream["width"].as_u64()?).ok()?;
+    let height = u32::try_from(stream["height"].as_u64()?).ok()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let width = match pixel_aspect(stream) {
+        Some((num, den)) if num != den => {
+            let wide = (f64::from(width) * f64::from(num) / f64::from(den)).round();
+            // Never 0 or past u32 for an absurd ratio: keep the stored width.
+            if wide >= 1.0 && wide <= f64::from(u32::MAX) {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let wide = wide as u32;
+                wide
+            } else {
+                width
+            }
+        }
+        _ => width,
+    };
+    if quarter_turned(stream) {
+        Some((height, width))
+    } else {
+        Some((width, height))
+    }
+}
+
+/// `sample_aspect_ratio` as `(num, den)` when it is a real ratio (ffprobe
+/// writes `0:1` or `N/A` when the file doesn't say).
+fn pixel_aspect(stream: &Value) -> Option<(u32, u32)> {
+    let (num, den) = stream["sample_aspect_ratio"].as_str()?.split_once(':')?;
+    let (num, den) = (
+        num.trim().parse::<u32>().ok()?,
+        den.trim().parse::<u32>().ok()?,
+    );
+    (num > 0 && den > 0).then_some((num, den))
+}
+
+/// Whether the stream is shown a quarter turn round: a display-matrix
+/// rotation in its side data, or the older `rotate` tag.
+fn quarter_turned(stream: &Value) -> bool {
+    let from_side_data = stream["side_data_list"]
+        .as_array()
+        .and_then(|list| list.iter().find_map(|entry| entry["rotation"].as_f64()));
+    let from_tag = || {
+        stream["tags"]["rotate"]
+            .as_str()
+            .and_then(|degrees| degrees.trim().parse::<f64>().ok())
+    };
+    from_side_data
+        .or_else(from_tag)
+        .is_some_and(|degrees| (degrees.round().abs() % 180.0 - 90.0).abs() < 0.5)
+}
+
 fn duration_of(info: &Value) -> Value {
     info["format"]["duration"]
         .as_str()
@@ -345,6 +420,40 @@ fn duration_of(info: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_video_is_the_size_it_is_shown_at() {
+        let plain = json!({ "width": 320, "height": 180, "sample_aspect_ratio": "1:1" });
+        assert_eq!(display_size(&plain), Some((320, 180)));
+        // A phone's portrait clip: a landscape frame shown a quarter turn.
+        let rotated = json!({
+            "width": 320, "height": 180, "sample_aspect_ratio": "1:1",
+            "side_data_list": [{ "rotation": -90 }]
+        });
+        assert_eq!(display_size(&rotated), Some((180, 320)));
+        let tagged = json!({ "width": 1920, "height": 1080, "tags": { "rotate": "270" } });
+        assert_eq!(display_size(&tagged), Some((1080, 1920)));
+        let upside_down =
+            json!({ "width": 320, "height": 180, "side_data_list": [{ "rotation": 180 }] });
+        assert_eq!(display_size(&upside_down), Some((320, 180)));
+        // Non-square pixels: a 4:3 stored frame of 4:3 pixels shows 16:9.
+        let anamorphic = json!({ "width": 320, "height": 240, "sample_aspect_ratio": "4:3" });
+        assert_eq!(display_size(&anamorphic), Some((427, 240)));
+        // Both: widen first, then turn.
+        let both = json!({
+            "width": 720, "height": 576, "sample_aspect_ratio": "16:15",
+            "side_data_list": [{ "displaymatrix": "...", "rotation": 90 }]
+        });
+        assert_eq!(display_size(&both), Some((576, 768)));
+        // Unknown pixel shape (0:1, N/A) or nonsense: the stored frame.
+        for unknown in ["0:1", "N/A", "1:0", "x"] {
+            let stream = json!({ "width": 640, "height": 480, "sample_aspect_ratio": unknown });
+            assert_eq!(display_size(&stream), Some((640, 480)), "{unknown}");
+        }
+        assert_eq!(display_size(&json!({ "width": 0, "height": 480 })), None);
+        let info = json!({ "streams": [{ "codec_type": "audio" }, rotated] });
+        assert_eq!(video_display_size(&info), Some((180, 320)));
+    }
 
     #[test]
     fn routes_by_mime_with_files_as_the_fallback() {

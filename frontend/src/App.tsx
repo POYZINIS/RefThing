@@ -26,6 +26,7 @@ import {
   linkBoardFile,
   type Note,
   openCopy,
+  resolveYoutube,
   uploadTexture,
 } from '@/api/client';
 import { CLIENT_ID } from '@/api/clientId';
@@ -40,6 +41,7 @@ import {
 } from '@/canvas/bindings';
 import { MIN_ZOOM, screenToWorld } from '@/canvas/coordinates';
 import { isHeld } from '@/canvas/heldKeys';
+import type { DrawnPath } from '@/canvas/NodeInteractionController';
 import {
   itemFields,
   itemToNode,
@@ -87,17 +89,55 @@ import { wheelDetail } from '@/color/wheelLayout';
 import { BoardContextMenu, type MenuEntry } from '@/components/BoardContextMenu';
 import { BoardSwitcher } from '@/components/BoardSwitcher';
 import { ColorWheelPanel } from '@/components/ColorWheelPanel';
+import { DrawToolbar } from '@/components/DrawToolbar';
+import { type GifControls, GifPlayer } from '@/components/GifPlayer';
 import { type MediaHandle, MediaPlayer } from '@/components/MediaPlayer';
 import { ModelGizmo } from '@/components/ModelGizmo';
 import { dragModelView, ModelOrbit } from '@/components/ModelOrbit';
 import { NoteEditor } from '@/components/NoteEditor';
 import { PaletteHexTip } from '@/components/PaletteHexTip';
+import { PdfPlayer } from '@/components/PdfPlayer';
 import SearchBar, { emptyFilter, type FilterState } from '@/components/SearchBar';
 import { SelectionOverlay } from '@/components/SelectionOverlay';
 import { SettingsSheet } from '@/components/SettingsSheet';
 import { SnapshotManager } from '@/components/SnapshotManager';
+import { StrokeJoints } from '@/components/StrokeJoints';
 import { OpenTarget, type Toast, Toasts } from '@/components/Toasts';
 import { WindowControls } from '@/components/WindowControls';
+import { type YoutubeHandle, YoutubePlayer } from '@/components/YoutubePlayer';
+import { useDrawTool } from '@/draw/drawTool';
+import {
+  anchorAt,
+  drawnJoints,
+  fitBox,
+  grow,
+  jointHandles,
+  loosened,
+  pointInBox,
+  pulledJoints,
+  rejoined,
+  STROKE_COLORS,
+  STROKE_TYPE,
+  STROKE_WIDTHS,
+  type Stroke,
+  type StrokeStyle,
+  settledStroke,
+  strokeClip,
+  strokeMetadata,
+} from '@/draw/strokes';
+import { features } from '@/features';
+import {
+  onlyLink,
+  setPoint,
+  videoBox,
+  watchUrl,
+  type YoutubeClip,
+  type YoutubeLink,
+  youtubeItem,
+  youtubeLink,
+  youtubeLinks,
+} from '@/media/youtube';
+import { fittedBox, type PdfInfo, pdfState, turnPage } from '@/pdf/pages';
 import {
   beginWindowMove,
   chooseBoardFileToOpen,
@@ -107,6 +147,7 @@ import {
   onBoardFileOpened,
   openInDefaultApp,
   opensFilesLocally,
+  openWebPage,
   setNativeGlass,
   takeLaunchBoardFile,
 } from '@/shell/desktop';
@@ -129,6 +170,13 @@ import {
   ungroupOps,
   unionRect,
 } from '@/state/commands';
+import {
+  addressKind,
+  carriesAddress,
+  dataUrlFile,
+  droppedAddresses,
+  droppedLinks,
+} from '@/state/dropped';
 import { type HistoryEntry, prepareCommand } from '@/state/history';
 import { useBoardFilter } from '@/state/useBoardFilter';
 import { useVstStore } from '@/state/vstStore';
@@ -264,6 +312,9 @@ function BoardApp() {
   const [autoPlayId, setAutoPlayId] = useState<string | null>(null);
   /** The selected player's controls (double-click / Play toggle it). */
   const mediaHandle = useRef<MediaHandle | null>(null);
+  // The YouTube item playing (its embed over it), and its handle.
+  const [liveYoutubeId, setLiveYoutubeId] = useState<string | null>(null);
+  const youtubeHandle = useRef<YoutubeHandle | null>(null);
   /** Media items that keep their player (most recent first): deselecting
    *  pauses rather than tears down, so position survives a reselect. */
   const [residentMedia, setResidentMedia] = useState<string[]>([]);
@@ -372,6 +423,8 @@ function BoardApp() {
   const renameBoard = useBoardStore((state) => state.renameBoard);
   const deleteBoard = useBoardStore((state) => state.deleteBoard);
   const ingest = useBoardStore((state) => state.ingest);
+  const ingestUrls = useBoardStore((state) => state.ingestUrls);
+  const addBlobs = useBoardStore((state) => state.addBlobs);
   const importBoard = useBoardStore((state) => state.importBoard);
   const openBoardFile = useBoardStore((state) => state.openBoardFile);
   // .ref files opened from Explorer: at launch (?open=), and while running
@@ -424,22 +477,33 @@ function BoardApp() {
     if (!note) return;
     const current = (note.content_json as { text?: unknown })?.text;
     if (current === content && note.height === height) return;
+    // YouTube links typed into a note become videos: a note that is only
+    // the link becomes the video; links among other words get a video
+    // each under the note — once (the note keeps which it has embedded).
+    const previous = (note.content_json as { embedded?: unknown }).embedded;
+    const embedded = Array.isArray(previous) ? previous.filter((id) => typeof id === 'string') : [];
+    const only = features.youtube && current !== content ? onlyLink(content) : null;
+    const fresh =
+      features.youtube && current !== content && !only
+        ? youtubeLinks(content).filter((link) => !embedded.includes(link.id))
+        : [];
+    const saved = {
+      ...note,
+      // Keep every other content key (an imported note's text scale).
+      content_json: {
+        ...(note.content_json as object),
+        text: content,
+        ...(fresh.length > 0 ? { embedded: [...embedded, ...fresh.map((link) => link.id)] } : {}),
+      },
+      height,
+      updated_at: Date.now(),
+    };
     commitBoardOps.current(
-      [
-        {
-          kind: 'put_note',
-          op_id: crypto.randomUUID(),
-          // Keep every other content key (an imported note's text scale).
-          note: {
-            ...note,
-            content_json: { ...(note.content_json as object), text: content },
-            height,
-            updated_at: Date.now(),
-          },
-        },
-      ],
+      [{ kind: 'put_note', op_id: crypto.randomUUID(), note: saved }],
       'Edit note',
     );
+    if (only) void actionsRef.current.embedVideos([only], { note: saved, replace: true });
+    else if (fresh.length > 0) void actionsRef.current.embedVideos(fresh, { note: saved });
   };
   const createTag = useBoardStore((state) => state.createTag);
   const renameTag = useBoardStore((state) => state.renameTag);
@@ -610,6 +674,8 @@ function BoardApp() {
       },
       onNodeClick: (nodeId, clientX, clientY) => paletteClickRef.current(nodeId, clientX, clientY),
       onSwatchPress: (event) => swatchPressRef.current(event),
+      onPdfInfo: (hash, info) => pdfInfoRef.current(hash, info),
+      onDraw: (drawn) => drawRef.current(drawn),
       snapToGrid: false,
     });
     boardCanvas.current = canvas;
@@ -740,10 +806,13 @@ function BoardApp() {
   );
 
   useEffect(() => {
+    // What the selection shell's gesture moves: a line moved by one goes
+    // where it takes it, not back onto the nodes its ends are joined to.
+    boardCanvas.current?.setGesture(new Set(Object.keys(previewPatches)));
     // Notes go in as geometry-only nodes (hit-testing, box select); they
     // keep rendering through the DOM NoteOverlay.
     boardCanvas.current?.update(renderedItems, blobsByHash, canvasNotes, snapshot?.groups);
-  }, [renderedItems, blobsByHash, canvasNotes, snapshot?.groups]);
+  }, [renderedItems, blobsByHash, canvasNotes, snapshot?.groups, previewPatches]);
 
   useEffect(() => {
     boardCanvas.current?.setDrillGroup(drillGroupId);
@@ -835,6 +904,153 @@ function BoardApp() {
     liveCandidate && (liveCandidate.kind === 'video' || liveCandidate.kind === 'audio')
       ? liveCandidate
       : null;
+  // The playing YouTube item: playing lasts while it stays the lone
+  // selection.
+  const liveYoutube =
+    liveCandidate?.kind === 'youtube' && liveCandidate.id === liveYoutubeId && liveCandidate.youtube
+      ? { node: liveCandidate, clip: liveCandidate.youtube }
+      : null;
+  useEffect(() => {
+    if (liveYoutubeId && liveCandidate?.id !== liveYoutubeId) setLiveYoutubeId(null);
+  }, [liveYoutubeId, liveCandidate?.id]);
+  // A lone selected GIF shows its timeline (the animation is the canvas's).
+  const liveGif = liveCandidate?.kind === 'gif' ? liveCandidate : null;
+  const gifControls = useMemo<GifControls>(
+    () => ({
+      state: (id) => boardCanvas.current?.gifState(id) ?? null,
+      setPlaying: (id, playing) => boardCanvas.current?.setGifPlaying(id, playing),
+      seek: (id, ms) => boardCanvas.current?.seekGif(id, ms),
+      seekFrame: (id, index) => boardCanvas.current?.seekGifFrame(id, index),
+    }),
+    [],
+  );
+  const drawActive = useDrawTool((state) => state.active);
+  const drawStyle = useDrawTool((state) => state.style);
+  // A lone selected line shows its joints (not while drawing), where they
+  // are drawn now: its joined ends where their nodes put them.
+  const liveStroke = useMemo(() => {
+    if (drawActive || liveCandidate?.kind !== 'stroke' || !liveCandidate.stroke) return null;
+    const boxOf = (id: string) => boardNodesById.get(id) ?? null;
+    // Being moved itself, it goes where the gesture takes it (as drawn).
+    const moving = new Set([...Object.keys(previewPatches), ...Object.keys(dragPreview)]);
+    const stroke = moving.has(liveCandidate.id)
+      ? loosened(liveCandidate.stroke, moving)
+      : liveCandidate.stroke;
+    const joints = pulledJoints(stroke, liveCandidate, boxOf);
+    const shown = jointHandles(joints, stroke, strokeClip(stroke, boxOf));
+    return { node: liveCandidate, stroke, joints, shown };
+  }, [drawActive, liveCandidate, boardNodesById, previewPatches, dragPreview]);
+  const drawKey = (bindings().keys.draw_tool?.keys[0] ?? 'P').toUpperCase();
+  // A lone selected PDF shows its page bar (the page is the canvas's).
+  const livePdf = liveCandidate?.kind === 'pdf' ? liveCandidate : null;
+  // Page counts of the documents opened so far, by blob.
+  const [pdfPages, setPdfPages] = useState<ReadonlyMap<string, number>>(() => new Map());
+  // "Go to Page…" from the menu: opens the page bar's page field.
+  const [askPage, setAskPage] = useState(0);
+  // A document has opened: note its page count, and fit its items' boxes to
+  // its first page, once each (an item that has been fitted records the
+  // shape). That is no command of the user's: it's never an undo step.
+  const pdfInfoRef = useRef<(hash: string, info: PdfInfo) => void>(() => undefined);
+  pdfInfoRef.current = (hash, info) => {
+    setPdfPages((current) =>
+      current.get(hash) === info.pages ? current : new Map(current).set(hash, info.pages),
+    );
+    const ops: BatchRequestOp[] = [];
+    for (const item of snapshot?.items ?? []) {
+      if (item.blob_hash !== hash || pdfState(item.metadata).aspect !== null) continue;
+      const box = fittedBox(item, info.aspect);
+      ops.push({
+        kind: 'update',
+        op_id: crypto.randomUUID(),
+        item_id: item.id,
+        fields: { ...(box ?? {}), metadata: { pdf: { aspect: info.aspect } } },
+      });
+    }
+    if (ops.length > 0) sendOpsRef.current(ops);
+  };
+  // The draw tool: on, the canvas draws instead of selecting (and shows a
+  // crosshair); the style is the next line's.
+  useEffect(() => {
+    boardCanvas.current?.setDrawTool(drawActive ? drawStyle : null);
+  }, [drawActive, drawStyle]);
+  // Putting the tool down leaves nothing selected to draw over.
+  useEffect(() => {
+    if (!drawActive) return;
+    setSelectedNodeIds([]);
+    setNoteEditingId(null);
+  }, [drawActive]);
+  /**
+   * A path the draw tool drew. Between two nodes with a "technical"
+   * connection (two plugins: a cable), drawing makes that connection —
+   * unless the bindings' draw_line role (Shift) was held, which draws the
+   * line instead. Otherwise it becomes a line: smoothed (unless the tool's
+   * smoothing is off), its joints laid along it, joined to the nodes it was
+   * drawn from and to.
+   */
+  const drawRef = useRef<(drawn: DrawnPath) => void>(() => undefined);
+  drawRef.current = (drawn) => {
+    if (!activeBoardId || !snapshot) return;
+    const { from, to } = drawn;
+    const first = drawn.points[0];
+    const last = drawn.points.at(-1);
+    if (!first || !last) return;
+    // A click, not a stroke: nothing.
+    const travelled = drawn.points.reduce(
+      (sum, point, index) =>
+        index === 0
+          ? 0
+          : sum +
+            Math.hypot(
+              point.x - (drawn.points[index - 1]?.x ?? point.x),
+              point.y - (drawn.points[index - 1]?.y ?? point.y),
+            ),
+      0,
+    );
+    if (travelled * drawn.zoom < 4) return;
+    if (
+      !drawn.drawLine &&
+      from &&
+      to &&
+      from.id !== to.id &&
+      from.kind === 'vst' &&
+      to.kind === 'vst'
+    ) {
+      if (!vst.connectDrawn(from.id, to.id)) {
+        flash('Those plugins can’t be connected');
+      }
+      return;
+    }
+    const style = useDrawTool.getState().style;
+    const { joints, bone } = drawnJoints(drawn.points, drawn.zoom, style.smooth);
+    const fitted = fitBox(joints, style.width);
+    const stroke: Stroke = {
+      ...style,
+      points: fitted.points,
+      from: anchorAt(from, joints[0] ?? first),
+      to: anchorAt(to, joints.at(-1) ?? last),
+      bone,
+    };
+    const id = crypto.randomUUID();
+    const arrow = style.end === 'arrow' || style.start === 'arrow';
+    commitBoardOps.current(
+      [
+        {
+          kind: 'restore_item',
+          op_id: crypto.randomUUID(),
+          tag_ids: [],
+          item: toolItem({
+            id,
+            boardId: activeBoardId,
+            type: STROKE_TYPE,
+            ...fitted.box,
+            zIndex: topZ(snapshot) + 1,
+            metadata: { stroke: strokeMetadata(stroke) },
+          }),
+        },
+      ],
+      arrow ? 'Draw Arrow' : 'Draw Line',
+    );
+  };
   // Selecting a media item makes it resident (a small LRU of players).
   useEffect(() => {
     if (!liveNode) return;
@@ -849,6 +1065,29 @@ function BoardApp() {
    *  starting it) first when it isn't the live one yet. */
   const playMediaRef = useRef<(nodeId: string) => void>(() => undefined);
   playMediaRef.current = (nodeId) => {
+    // A YouTube video plays in its embed: start it (selecting it), or play
+    // and pause the one playing.
+    if (boardNodesById.get(nodeId)?.kind === 'youtube') {
+      if (liveYoutube?.node.id === nodeId && youtubeHandle.current) {
+        youtubeHandle.current.toggle();
+        return;
+      }
+      setNoteEditingId(null);
+      setSelectedNodeIds([nodeId]);
+      setLiveYoutubeId(nodeId);
+      return;
+    }
+    // A GIF plays on the canvas: pause or play it there, and select it so
+    // its timeline shows.
+    if (boardNodesById.get(nodeId)?.kind === 'gif') {
+      const gif = gifControls.state(nodeId);
+      if (gif) gifControls.setPlaying(nodeId, !gif.playing);
+      if (selectedNodeIds.length !== 1 || selectedNodeIds[0] !== nodeId) {
+        setNoteEditingId(null);
+        setSelectedNodeIds([nodeId]);
+      }
+      return;
+    }
     if (liveNode?.id === nodeId && mediaHandle.current) {
       mediaHandle.current.toggle();
       return;
@@ -996,15 +1235,19 @@ function BoardApp() {
     coalesce.current = coalesceKey ? { key: coalesceKey, at: now, entry } : null;
   };
 
+  // An undo or redo ends a run of one command: the next step is its own
+  // (else it would fold into the entry just redone).
   undoRef.current = () => {
     const entry = undoStack.current.pop();
     if (!entry) return;
+    coalesce.current = null;
     redoStack.current.push(entry);
     sendOps(entry.inverse);
   };
   redoRef.current = () => {
     const entry = redoStack.current.pop();
     if (!entry) return;
+    coalesce.current = null;
     undoStack.current.push(entry);
     sendOps(entry.forward);
   };
@@ -1057,14 +1300,22 @@ function BoardApp() {
       return;
     }
     const ops: BatchRequestOp[] = [];
+    // Lines joined to what changed (or changed themselves): rewritten where
+    // the change puts them, in the same step.
+    const settled = settledStrokes(changes);
     for (const change of changes) {
       if (change.kind === 'item') {
+        const fields = itemFields(change.patch);
+        const stroke = settled.get(change.id);
         ops.push({
           kind: 'update',
           op_id: crypto.randomUUID(),
           item_id: change.id,
-          fields: itemFields(change.patch),
+          fields: stroke
+            ? { ...fields, ...stroke, metadata: { ...fields.metadata, ...stroke.metadata } }
+            : fields,
         });
+        settled.delete(change.id);
       } else {
         const note = snapshot.notes.find((candidate) => candidate.id === change.id);
         if (!note) continue;
@@ -1075,7 +1326,76 @@ function BoardApp() {
         });
       }
     }
+    for (const [id, fields] of settled)
+      ops.push({ kind: 'update', op_id: crypto.randomUUID(), item_id: id, fields });
     commitBoardOps.current(ops, label, coalesceKey);
+  };
+
+  /** The drawn lines a change moves — joined to a node it changes, or
+   *  changed themselves — each rewritten where the change puts it: its
+   *  joints (bent, grown where pulled long) and an upright box around them. */
+  const settledStrokes = (changes: NodeChange[]) => {
+    const patches = new Map(changes.map((change) => [change.id, change.patch]));
+    const boxOf = (id: string) => {
+      const node = boardNodesById.get(id);
+      if (!node) return null;
+      const patch = patches.get(id) ?? {};
+      return {
+        x: patch.x ?? node.x,
+        y: patch.y ?? node.y,
+        width: patch.width ?? node.width,
+        height: patch.height ?? node.height,
+        rotation: patch.rotation ?? node.rotation,
+      };
+    };
+    // The topmost node at a point that the change doesn't move: what an end
+    // of a line moved on its own is put down on.
+    const under = (point: { x: number; y: number }) => {
+      let best: CanvasNode | null = null;
+      for (const candidate of boardNodes) {
+        if (candidate.kind === 'stroke' || patches.has(candidate.id)) continue;
+        if (best && candidate.zIndex < best.zIndex) continue;
+        const { u, v } = pointInBox(candidate, point);
+        if (u >= 0 && u <= 1 && v >= 0 && v <= 1) best = candidate;
+      }
+      return best;
+    };
+    const moving = new Set(patches.keys());
+    const out = new Map<
+      string,
+      {
+        x?: number;
+        y?: number;
+        width?: number;
+        height?: number;
+        rotation?: number;
+        metadata: Record<string, unknown>;
+      }
+    >();
+    for (const node of boardNodes) {
+      if (node.kind !== 'stroke' || !node.stroke) continue;
+      const { from, to } = node.stroke;
+      const own = patches.has(node.id);
+      const touched =
+        own || (from !== null && patches.has(from.id)) || (to !== null && patches.has(to.id));
+      const box = touched ? boxOf(node.id) : null;
+      if (!box) continue;
+      const patch = patches.get(node.id) ?? {};
+      const placed = { ...box, flipX: patch.flipX ?? node.flipX, flipY: patch.flipY ?? node.flipY };
+      // Moved itself: its ends join what they were put down on — the nodes
+      // that moved with it keep theirs.
+      const stroke = own ? rejoined(node.stroke, placed, moving, under) : node.stroke;
+      const next = settledStroke(stroke, placed, boxOf);
+      if (next) {
+        out.set(node.id, {
+          ...next.fields,
+          metadata: { stroke: strokeMetadata(next.stroke), flip_x: null, flip_y: null },
+        });
+      } else if (stroke !== node.stroke) {
+        out.set(node.id, { metadata: { stroke: strokeMetadata(stroke) } });
+      }
+    }
+    return out;
   };
 
   /** Every palette on the board as a box (with live patches applied). */
@@ -1133,8 +1453,13 @@ function BoardApp() {
 
   const clearSelectionRef = useRef<() => void>(() => undefined);
   clearSelectionRef.current = () => {
-    // Escape leaves a mode before it deselects: crop mode first, then a
-    // drilled group (§6 RULE 2, back to group level), then the selection.
+    // Escape leaves a mode before it deselects: the draw tool, crop mode,
+    // then a drilled group (§6 RULE 2, back to group level), then the
+    // selection.
+    if (useDrawTool.getState().active) {
+      useDrawTool.getState().setActive(false);
+      return;
+    }
     if (cropNodeId) {
       setCropNodeId(null);
       return;
@@ -1605,10 +1930,120 @@ function BoardApp() {
         );
       }
     },
-    /** Space: play / pause the lone selected video or audio item. */
+    /** Space: play / pause the lone selected video, audio or GIF item. */
     play_pause: () => {
       const lone = shellNodes.length === 1 ? shellNodes[0] : undefined;
-      if (lone && (lone.kind === 'video' || lone.kind === 'audio')) playMediaRef.current(lone.id);
+      if (
+        lone &&
+        (lone.kind === 'video' ||
+          lone.kind === 'audio' ||
+          lone.kind === 'gif' ||
+          lone.kind === 'youtube')
+      ) {
+        playMediaRef.current(lone.id);
+      }
+    },
+    /** A line through new joints (world px): fitted, grown where a bone is
+     *  long, and joined at its ends as `from` / `to` say (one step). */
+    reshapeStroke: (
+      id: string,
+      joints: readonly { x: number; y: number }[],
+      label: string,
+      ends?: { from: Stroke['from']; to: Stroke['to'] },
+    ) => {
+      const node = boardNodesById.get(id);
+      if (node?.kind !== 'stroke' || !node.stroke || joints.length < 2) return;
+      const stroke = { ...node.stroke, ...(ends ?? {}) };
+      const fitted = fitBox(grow(joints, stroke.bone, stroke.smooth), stroke.width);
+      commitBoardOps.current(
+        [
+          {
+            kind: 'update',
+            op_id: crypto.randomUUID(),
+            item_id: id,
+            fields: {
+              ...fitted.box,
+              rotation: 0,
+              metadata: {
+                stroke: strokeMetadata({ ...stroke, points: fitted.points }),
+                flip_x: null,
+                flip_y: null,
+              },
+            },
+          },
+        ],
+        label,
+      );
+    },
+    /** A joint dragged to a new place; an end let go on a node joins it
+     *  there (off any node, it lets go of the one it had). */
+    moveJoint: (
+      id: string,
+      joints: { x: number; y: number }[],
+      index: number,
+      client: { x: number; y: number },
+    ) => {
+      const node = boardNodesById.get(id);
+      if (node?.kind !== 'stroke' || !node.stroke) return;
+      let { from, to } = node.stroke;
+      const point = joints[index];
+      if (point && (index === 0 || index === joints.length - 1)) {
+        const target = boardCanvas.current?.joinableAt(client.x, client.y) ?? null;
+        const anchor = anchorAt(target, point);
+        if (index === 0) from = anchor;
+        else to = anchor;
+      }
+      actions.reshapeStroke(id, joints, 'Move Joint', { from, to });
+    },
+    /** The draw tool on / off (bindings keys.draw_tool, the pen button). */
+    draw_tool: () => {
+      if (!activeBoardId) return;
+      const tool = useDrawTool.getState();
+      tool.setActive(!tool.active);
+    },
+    /** Restyle the selected lines (one undo step). */
+    styleStrokes: (patch: Partial<StrokeStyle> | { from: null; to: null }, label: string) => {
+      const ops: BatchRequestOp[] = shellNodes
+        .filter((node) => node.kind === 'stroke')
+        .map((node) => ({
+          kind: 'update' as const,
+          op_id: crypto.randomUUID(),
+          item_id: node.id,
+          fields: { metadata: { stroke: patch } },
+        }));
+      if (ops.length > 0) commitBoardOps.current(ops, label);
+    },
+    /** Show a PDF item's page `page` (a run of turns is one undo step). */
+    setPage: (id: string, page: number) => {
+      commitBoardOps.current(
+        [
+          {
+            kind: 'update',
+            op_id: crypto.randomUUID(),
+            item_id: id,
+            fields: { metadata: { pdf: { page } } },
+          },
+        ],
+        'Turn Page',
+        `pdf-page:${id}`,
+      );
+    },
+    /** The page `delta` pages on from a PDF item's (kept within it). */
+    turnPage: (id: string, delta: number) => {
+      const node = boardNodesById.get(id);
+      if (node?.kind !== 'pdf') return;
+      const page = node.pdf?.page ?? 1;
+      const next = turnPage(page, delta, pdfPages.get(node.blobHash) ?? null);
+      if (next !== page) actions.setPage(id, next);
+    },
+    /** PageDown / PageUp: the lone selected PDF's next / previous page. */
+    next_page: () => {
+      const lone = shellNodes.length === 1 ? shellNodes[0] : undefined;
+      if (lone?.kind === 'pdf') actions.turnPage(lone.id, 1);
+    },
+    previous_page: () => {
+      const lone = shellNodes.length === 1 ? shellNodes[0] : undefined;
+      if (lone?.kind === 'pdf') actions.turnPage(lone.id, -1);
     },
     /** Orbit mode for a model (selecting it first). */
     orbitModel: (nodeId: string) => {
@@ -1696,6 +2131,133 @@ function BoardApp() {
         void ingest(rest, actionsRef.current.dropPoint(client), arrivalCamera(), placeDropped);
       }
       if (boardFiles.length > 0) void actionsRef.current.importBoards(boardFiles);
+    },
+    /** Addresses dragged in from a web browser (a picture's, or a link's):
+     *  a `data:` picture is made a file here; the server downloads the rest
+     *  (`items:fetch`). What can't come in says why, in one notice. */
+    addAddresses: async (
+      addresses: string[],
+      client: { x: number; y: number } | null,
+      links: string[] = [],
+    ) => {
+      // A YouTube video (its link, or its thumbnail dragged from the site,
+      // which is a link to it) becomes the video.
+      const videos = features.youtube
+        ? [...links, ...addresses].flatMap((address) => {
+            const link = youtubeLink(address);
+            return link ? [link] : [];
+          })
+        : [];
+      if (videos.length > 0) {
+        const unique = [...new Map(videos.map((video) => [video.id, video])).values()];
+        await actionsRef.current.embedVideos(unique, { at: actionsRef.current.dropPoint(client) });
+        return;
+      }
+      const unreachable: string[] = [];
+      const files: File[] = [];
+      const web: string[] = [];
+      for (const address of addresses) {
+        const kind = addressKind(address, window.location.origin);
+        if (kind === 'web') web.push(address);
+        else if (kind === 'data') {
+          const file = dataUrlFile(address);
+          if (file) files.push(file);
+          else unreachable.push(address);
+        } else if (kind === 'unreachable') unreachable.push(address);
+        // 'own': something dragged within this window — nothing to bring in.
+      }
+      if (files.length > 0) actionsRef.current.addFiles(files, client);
+      const failed =
+        web.length > 0
+          ? await ingestUrls(
+              web,
+              actionsRef.current.dropPoint(client),
+              arrivalCamera(),
+              placeDropped,
+            )
+          : [];
+      const problems = [
+        ...failed.map(({ url, reason }) => `${shortAddress(url)}: ${reason}`),
+        ...unreachable.map(
+          (url) => `${shortAddress(url)}: only this page can read it — save it, then drop the file`,
+        ),
+      ];
+      if (problems.length > 0) {
+        setNotice({
+          title:
+            problems.length === 1
+              ? "Couldn't bring that in"
+              : `Couldn't bring ${problems.length} in`,
+          message: problems.join('; '),
+        });
+      }
+    },
+    /**
+     * YouTube videos onto the board: each looked up (its title, its
+     * thumbnail kept as its picture — without them, offline, it's still
+     * made), then made in one undo step. `at`: centred on a world point
+     * (a drop). `note`: under the note — or in its place (`replace`, a
+     * note that was only the link: one step turns it into the video).
+     */
+    embedVideos: async (
+      links: YoutubeLink[],
+      where: { at: { x: number; y: number } } | { note: Note; replace?: boolean },
+    ) => {
+      const boardId = activeBoardId;
+      if (!boardId || links.length === 0) return;
+      const found = await Promise.all(
+        links.map((link) => resolveYoutube(link.id).catch(() => null)),
+      );
+      const board = useBoardStore.getState();
+      const current = board.snapshot;
+      if (!current || board.activeBoardId !== boardId) return;
+      addBlobs(found.flatMap((video) => (video?.thumb ? [video.thumb] : [])));
+      const zoom = arrivalCamera().zoom || 1;
+      const gap = 16 / zoom;
+      const note = 'note' in where ? where.note : null;
+      const width = note ? Math.max(note.width, 240) : 480 / zoom;
+      let z = topZ(current) + 1;
+      let offset = 0;
+      const items = links.map((link, index) => {
+        const box = videoBox(width, link.short);
+        const corner = note
+          ? 'replace' in where && where.replace
+            ? { x: note.x, y: note.y }
+            : { x: note.x + offset, y: note.y + note.height + gap }
+          : {
+              x: (where as { at: { x: number; y: number } }).at.x - box.width / 2 + offset,
+              y: (where as { at: { x: number; y: number } }).at.y - box.height / 2,
+            };
+        offset += box.width + gap;
+        const video = found[index];
+        return youtubeItem({
+          id: crypto.randomUUID(),
+          boardId,
+          clip: { id: link.id, start: link.start, end: null, title: video?.title ?? null },
+          thumb: video?.thumb?.hash ?? null,
+          ...corner,
+          ...box,
+          zIndex: z++,
+        });
+      });
+      const ops: BatchRequestOp[] = [
+        ...(note && 'replace' in where && where.replace
+          ? [{ kind: 'delete_notes' as const, op_id: crypto.randomUUID(), note_ids: [note.id] }]
+          : []),
+        ...items.map((item) => ({
+          kind: 'restore_item' as const,
+          op_id: crypto.randomUUID(),
+          item,
+          tag_ids: [],
+        })),
+      ];
+      commitBoardOps.current(ops, items.length === 1 ? 'Embed Video' : 'Embed Videos');
+      setNoteEditingId(null);
+      setSelectedNodeIds(items.map((item) => item.id));
+    },
+    /** A YouTube item's clip (in / out points; null = the video's own). */
+    setClip: (id: string, clip: { start: number | null; end: number | null }, label: string) => {
+      actions.setItemMeta(id, { youtube: clip }, label);
     },
     /** Import board files one after another; the last one stays open. */
     importBoards: async (files: File[]) => {
@@ -1870,13 +2432,15 @@ function BoardApp() {
             ? 'group'
             : node.kind === 'video' || node.kind === 'audio'
               ? 'media'
-              : node.kind === 'model'
-                ? 'model'
-                : node.kind === 'vst'
-                  ? 'vst'
-                  : node.kind === 'file'
-                    ? 'file'
-                    : 'item';
+              : node.kind === 'gif' || node.kind === 'youtube' || node.kind === 'pdf'
+                ? node.kind
+                : node.kind === 'model'
+                  ? 'model'
+                  : node.kind === 'vst'
+                    ? 'vst'
+                    : node.kind === 'file'
+                      ? 'file'
+                      : 'item';
     const action = bindings().doubleClick[target];
     if (action === 'zoom_to_fit') {
       actions.zoomToFit();
@@ -1895,7 +2459,13 @@ function BoardApp() {
       setSelectedNodeIds([nodeId]);
       return;
     }
-    if (action === 'play_media' && (node.kind === 'video' || node.kind === 'audio')) {
+    if (
+      action === 'play_media' &&
+      (node.kind === 'video' ||
+        node.kind === 'audio' ||
+        node.kind === 'gif' ||
+        node.kind === 'youtube')
+    ) {
       playMediaRef.current(nodeId);
       return;
     }
@@ -2015,6 +2585,10 @@ function BoardApp() {
           colors: node.kind === 'palette' ? node.colors : undefined,
           wheel: node.kind === 'colorwheel' ? node.wheel : undefined,
           vst: node.kind === 'vst' ? node.vst : undefined,
+          youtube: node.kind === 'youtube' ? node.youtube : undefined,
+          pdf: node.kind === 'pdf' ? node.pdf : undefined,
+          stroke: node.kind === 'stroke' ? node.stroke : undefined,
+          blobHash: node.kind === 'note' ? undefined : node.blobHash || undefined,
         }));
       },
       /** What the plugin host last said (host state, each plugin's status). */
@@ -2034,6 +2608,13 @@ function BoardApp() {
       itemTags: snapshot?.item_tags,
       undoDepth: undoStack.current.length,
       painted: (id: string) => boardCanvas.current?.paintedClientRect(id) ?? null,
+      /** A PDF item's state: card / page N / error: … */
+      pdf: (id: string) => {
+        const node = boardNodesById.get(id);
+        return node && node.kind === 'pdf'
+          ? (boardCanvas.current?.pdfStatus(id, node.blobHash) ?? null)
+          : null;
+      },
       /** A 3D model item's state: card / cached / rendered / error: … */
       model: (id: string) => boardCanvas.current?.modelStatus(id) ?? null,
       /** A model item's view settings as the node carries them. */
@@ -2059,6 +2640,162 @@ function BoardApp() {
     setDrillGroupId(null);
     setResidentMedia([]);
   }, [activeBoardId]);
+
+  /** Drawn lines' menu entries: their look, and their joined ends. */
+  const strokeMenu = (strokes: SpriteNode[]): MenuEntry[] => {
+    const first = strokes[0]?.stroke;
+    if (!first) return [];
+    const all = (test: (stroke: Stroke) => boolean) =>
+      strokes.every((node) => !!node.stroke && test(node.stroke));
+    const style = (patch: Partial<StrokeStyle>, label: string) => () =>
+      actions.styleStrokes(patch, label);
+    const ends = all((stroke) => stroke.start === 'arrow' && stroke.end === 'arrow')
+      ? 'both'
+      : all((stroke) => stroke.end === 'arrow' && stroke.start === 'none')
+        ? 'end'
+        : all((stroke) => stroke.end === 'none' && stroke.start === 'none')
+          ? 'none'
+          : null;
+    const wheelColor = wheelNode?.wheel?.base ?? null;
+    const colors = [
+      ...STROKE_COLORS,
+      ...(wheelColor && !STROKE_COLORS.includes(wheelColor) ? [wheelColor] : []),
+    ];
+    return [
+      { separator: true, label: strokes.length > 1 ? 'Lines' : 'Line', heading: true },
+      {
+        label: 'Ends',
+        action: () => undefined,
+        keepOpen: true,
+        choices: [
+          {
+            label: 'Line',
+            active: ends === 'none',
+            action: style({ start: 'none', end: 'none' }, 'Line Ends'),
+          },
+          {
+            label: 'Arrow',
+            active: ends === 'end',
+            action: style({ start: 'none', end: 'arrow' }, 'Line Ends'),
+          },
+          {
+            label: 'Both',
+            active: ends === 'both',
+            action: style({ start: 'arrow', end: 'arrow' }, 'Line Ends'),
+          },
+        ],
+      },
+      {
+        label: 'Dash',
+        action: () => undefined,
+        keepOpen: true,
+        choices: (['solid', 'dashed', 'dotted'] as const).map((dash) => ({
+          label: dash === 'solid' ? 'Solid' : dash === 'dashed' ? 'Dashed' : 'Dotted',
+          active: all((stroke) => stroke.dash === dash),
+          action: style({ dash }, 'Line Dash'),
+        })),
+      },
+      {
+        label: 'Width',
+        action: () => undefined,
+        keepOpen: true,
+        choices: (Object.entries(STROKE_WIDTHS) as [string, number][]).map(([name, width]) => ({
+          label: name[0]?.toUpperCase() + name.slice(1),
+          active: all((stroke) => stroke.width === width),
+          action: style({ width }, 'Line Width'),
+        })),
+      },
+      {
+        label: 'Color',
+        action: () => undefined,
+        keepOpen: true,
+        choices: [
+          {
+            label: 'Ink',
+            swatch: 'auto',
+            active: all((stroke) => stroke.color === null),
+            action: style({ color: null }, 'Line Color'),
+          },
+          ...colors.map((color) => ({
+            label: color === wheelColor ? `Wheel color ${color}` : color,
+            swatch: color,
+            active: all((stroke) => stroke.color === color),
+            action: style({ color }, 'Line Color'),
+          })),
+        ],
+      },
+      {
+        label: 'Smooth',
+        checked: all((stroke) => stroke.smooth),
+        action: () => actions.styleStrokes({ smooth: !first.smooth }, 'Smooth Line'),
+      },
+      {
+        label: 'Detach Ends',
+        disabled: !strokes.some((node) => node.stroke?.from || node.stroke?.to),
+        action: () => actions.styleStrokes({ from: null, to: null }, 'Detach Line'),
+      },
+    ];
+  };
+
+  /** A PDF item's menu entries: its pages (the page bar's, in words). */
+  const pdfMenu = (node: SpriteNode): MenuEntry[] => {
+    const pages = pdfPages.get(node.blobHash) ?? null;
+    const page = node.pdf?.page ?? 1;
+    return [
+      {
+        label: 'Next Page',
+        disabled: !pages || page >= pages,
+        action: () => actions.turnPage(node.id, 1),
+      },
+      {
+        label: 'Previous Page',
+        disabled: page <= 1,
+        action: () => actions.turnPage(node.id, -1),
+      },
+      {
+        label: 'Go to Page…',
+        disabled: !pages,
+        action: () => setAskPage((count) => count + 1),
+      },
+    ];
+  };
+
+  /** A YouTube item's menu entries: play, its clip's in and out points
+   *  (set where the playing video is), and its page. */
+  const youtubeMenu = (id: string, clip: YoutubeClip): MenuEntry[] => {
+    const live = liveYoutube?.node.id === id;
+    const now = live ? (youtubeHandle.current?.time() ?? null) : null;
+    return [
+      { label: live ? 'Play / Pause' : 'Play', action: () => playMediaRef.current(id) },
+      ...(live
+        ? [
+            {
+              label: 'Set In Point Here',
+              disabled: now === null,
+              action: () => {
+                if (now !== null) actions.setClip(id, setPoint(clip, 'start', now), 'Set In Point');
+              },
+            },
+            {
+              label: 'Set Out Point Here',
+              disabled: now === null,
+              action: () => {
+                if (now !== null) actions.setClip(id, setPoint(clip, 'end', now), 'Set Out Point');
+              },
+            },
+          ]
+        : [{ label: 'Set In and Out…', action: () => playMediaRef.current(id) }]),
+      ...(clip.start !== null || clip.end !== null
+        ? [
+            {
+              label: 'Clear In and Out',
+              action: () => actions.setClip(id, { start: null, end: null }, 'Clear In and Out'),
+            },
+          ]
+        : []),
+      { label: 'Open on YouTube', action: () => void openWebPage(watchUrl(clip)) },
+    ];
+  };
 
   const toasts: Toast[] = [];
   if (health.kind === 'error' && !healthDismissed) {
@@ -2159,6 +2896,22 @@ function BoardApp() {
         { x: 0, y: 0 },
       );
     }
+  };
+
+  /** Addresses dragged in from a browser: onto the open board at `client`,
+   *  or — with no board yet — onto a new one. */
+  const dropAddresses = async (
+    addresses: string[],
+    client: { x: number; y: number } | null,
+    links: string[] = [],
+  ) => {
+    if (addresses.length === 0 && links.length === 0) return;
+    if (!activeBoardId) {
+      await createAndOpenBoard('Untitled board');
+      await actionsRef.current.addAddresses(addresses, null, links);
+      return;
+    }
+    await actions.addAddresses(addresses, client, links);
   };
 
   // With no board yet (first run) the board group stays out: it's the way in.
@@ -2438,10 +3191,21 @@ function BoardApp() {
         event.dataTransfer.dropEffect = health.kind === 'ok' ? 'copy' : 'none';
       }}
       onDrop={(event) => {
+        if (!isFileDrag(event)) return;
         event.preventDefault();
         setFileDrag(0);
-        if (health.kind !== 'ok' || event.dataTransfer.files.length === 0) return;
-        void dropFiles(event.dataTransfer.files, { x: event.clientX, y: event.clientY });
+        if (health.kind !== 'ok') return;
+        const client = { x: event.clientX, y: event.clientY };
+        const files = Array.from(event.dataTransfer.files);
+        // Files win: a browser that hands over the picture's bytes too has
+        // given the very file. Otherwise the drag names an address.
+        if (files.length > 0) {
+          void dropFiles(files, client);
+          return;
+        }
+        const transfer = event.dataTransfer;
+        const read = (type: string) => transfer.getData(type);
+        void dropAddresses(droppedAddresses(read), client, droppedLinks(read));
       }}
       onContextMenu={(event) => {
         // No browser menu over the chrome; text fields keep theirs.
@@ -2549,6 +3313,79 @@ function BoardApp() {
                   />
                 );
               })}
+              {liveGif && (
+                <GifPlayer key={liveGif.id} node={liveGif} viewport={camera} gif={gifControls} />
+              )}
+              {liveStroke && (
+                <StrokeJoints
+                  key={liveStroke.node.id}
+                  joints={liveStroke.joints}
+                  shown={liveStroke.shown}
+                  viewport={camera}
+                  toWorld={(client) =>
+                    screenToWorld(
+                      { clientX: client.x, clientY: client.y },
+                      renderedCamera.get(),
+                      canvasHost.current?.getBoundingClientRect() ?? new DOMRect(),
+                    )
+                  }
+                  onPreview={(joints) =>
+                    boardCanvas.current?.previewStroke(liveStroke.node.id, joints)
+                  }
+                  onCommit={(joints, index, client) =>
+                    actions.moveJoint(liveStroke.node.id, joints, index, client)
+                  }
+                  onRemove={(index) =>
+                    actions.reshapeStroke(
+                      liveStroke.node.id,
+                      liveStroke.joints.filter((_, at) => at !== index),
+                      'Remove Joint',
+                    )
+                  }
+                />
+              )}
+              {livePdf && (
+                <PdfPlayer
+                  key={livePdf.id}
+                  node={livePdf}
+                  viewport={camera}
+                  pages={pdfPages.get(livePdf.blobHash) ?? null}
+                  askPage={askPage}
+                  onPage={(page) => actions.setPage(livePdf.id, page)}
+                  onMenu={(client) =>
+                    setMenu({
+                      kind: 'selection',
+                      client,
+                      world: screenToWorld(
+                        { clientX: client.x, clientY: client.y },
+                        renderedCamera.get(),
+                        canvasHost.current?.getBoundingClientRect() ?? new DOMRect(),
+                      ),
+                    })
+                  }
+                />
+              )}
+              {liveYoutube && (
+                <YoutubePlayer
+                  key={liveYoutube.node.id}
+                  node={liveYoutube.node}
+                  clip={liveYoutube.clip}
+                  viewport={camera}
+                  handle={youtubeHandle}
+                  onClip={(clip, label) => actions.setClip(liveYoutube.node.id, clip, label)}
+                  onMenu={(client) =>
+                    setMenu({
+                      kind: 'selection',
+                      client,
+                      world: screenToWorld(
+                        { clientX: client.x, clientY: client.y },
+                        renderedCamera.get(),
+                        canvasHost.current?.getBoundingClientRect() ?? new DOMRect(),
+                      ),
+                    })
+                  }
+                />
+              )}
               {/* §1 HOVERED — 1px 40% outline on an unselected node (any kind).
                     Replaced by the selection outline the moment that node is
                     selected. rotatedBounds() keeps the outline tight on rotated
@@ -2726,6 +3563,12 @@ function BoardApp() {
         )}
       </main>
 
+      {drawActive && activeBoardId && (
+        <DrawToolbar
+          wheelColor={wheelNode?.wheel?.base ?? null}
+          onDone={() => useDrawTool.getState().setActive(false)}
+        />
+      )}
       <header className="chrome-top" data-tauri-drag-region>
         <div
           ref={boardCorner}
@@ -2810,6 +3653,17 @@ function BoardApp() {
             <button
               className="icon-button"
               type="button"
+              aria-label="Draw"
+              aria-pressed={drawActive}
+              title={`Draw lines and arrows (${drawKey})`}
+              disabled={!activeBoardId}
+              onClick={actions.draw_tool}
+            >
+              <Icon name="draw" />
+            </button>
+            <button
+              className="icon-button"
+              type="button"
               aria-label="Settings"
               aria-haspopup="dialog"
               aria-expanded={settingsOpen}
@@ -2866,6 +3720,11 @@ function BoardApp() {
                     if (!lone || lone.kind === 'note') return [];
                     if (lone.kind === 'colorwheel') return [];
                     if (lone.kind === 'vst') return vst.nodeEntries(lone);
+                    // A drawn line's entries are its look (below).
+                    if (lone.kind === 'stroke') return [];
+                    // A video whose thumbnail couldn't be fetched has no file.
+                    if (lone.kind === 'youtube' && !lone.blobHash)
+                      return lone.youtube ? youtubeMenu(lone.id, lone.youtube) : [];
                     if (lone.kind === 'palette') {
                       const colors = lone.colors ?? [];
                       return [
@@ -2893,7 +3752,7 @@ function BoardApp() {
                             },
                           ]
                         : []),
-                      ...(lone.kind === 'video' || lone.kind === 'audio'
+                      ...(lone.kind === 'video' || lone.kind === 'audio' || lone.kind === 'gif'
                         ? [
                             {
                               label: 'Play / Pause',
@@ -2901,7 +3760,11 @@ function BoardApp() {
                             },
                           ]
                         : []),
-                      ...(lone.kind === 'file'
+                      ...(lone.kind === 'youtube' && lone.youtube
+                        ? youtubeMenu(lone.id, lone.youtube)
+                        : []),
+                      ...(lone.kind === 'pdf' ? pdfMenu(lone) : []),
+                      ...(lone.kind === 'file' || lone.kind === 'pdf'
                         ? [
                             {
                               label: vst.takesFile({ name: lone.label })
@@ -2915,9 +3778,15 @@ function BoardApp() {
                     ];
                   })(),
                   ...modelMenu,
+                  ...strokeMenu(
+                    shellNodes.filter((node): node is SpriteNode => node.kind === 'stroke'),
+                  ),
                   ...(shellNodes.some(
                     (node) =>
-                      node.kind === 'palette' || node.kind === 'colorwheel' || node.kind === 'vst',
+                      node.kind === 'palette' ||
+                      node.kind === 'colorwheel' ||
+                      node.kind === 'vst' ||
+                      node.kind === 'stroke',
                   )
                     ? []
                     : [{ label: 'Restore Proportions', action: actions.restoreProportions }]),
@@ -2925,7 +3794,8 @@ function BoardApp() {
                   shellNodes[0]?.kind !== 'note' &&
                   shellNodes[0]?.kind !== 'palette' &&
                   shellNodes[0]?.kind !== 'colorwheel' &&
-                  shellNodes[0]?.kind !== 'vst'
+                  shellNodes[0]?.kind !== 'vst' &&
+                  shellNodes[0]?.kind !== 'stroke'
                     ? [
                         cropNodeId === shellNodes[0]?.id
                           ? {
@@ -3154,4 +4024,25 @@ function savedViewport(value: unknown): ViewportState | null {
   return { x, y, zoom };
 }
 
-const isFileDrag = (event: React.DragEvent) => event.dataTransfer.types.includes('Files');
+/** A drag we take: files, or a browser's picture or link (an address). A
+ *  text field keeps a drag of words within it. */
+const isFileDrag = (event: React.DragEvent) => {
+  const types = event.dataTransfer.types;
+  if (types.includes('Files')) return true;
+  if (!carriesAddress(types)) return false;
+  const target = event.target as HTMLElement | null;
+  return !target?.closest?.('input, textarea, [contenteditable="true"]');
+};
+
+/** An address short enough for a notice: its host and the end of its path. */
+const shortAddress = (address: string) => {
+  if (address.startsWith('data:')) return 'a picture in the page';
+  try {
+    const url = new URL(address);
+    const last = url.pathname.split('/').filter(Boolean).pop() ?? '';
+    const name = last.length > 32 ? `${last.slice(0, 31)}…` : last;
+    return name ? `${url.host}/…/${name}` : url.host;
+  } catch {
+    return address.slice(0, 48);
+  }
+};

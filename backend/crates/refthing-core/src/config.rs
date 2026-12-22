@@ -28,6 +28,15 @@ pub struct AppConfig {
     /// plugins run in it, not in the server. The desktop app passes the one
     /// it ships with. `None` — plain servers, tests — means no plugins.
     pub vst_host: Option<PathBuf>,
+    /// Lets `items:fetch` download from this machine's own addresses
+    /// (loopback). Off everywhere but the test harnesses, which serve their
+    /// pictures locally (`REFTHING_FETCH_LOOPBACK=1`): a dragged address
+    /// must never reach a service on this computer.
+    pub fetch_loopback: bool,
+    /// Where YouTube thumbnails and titles are looked up, in place of
+    /// `i.ytimg.com` and `www.youtube.com` — the test harnesses only
+    /// (`REFTHING_YOUTUBE_BASE`), which serve them locally.
+    pub youtube_base: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -40,6 +49,8 @@ impl Default for AppConfig {
             boards_dir: None,
             app_version: None,
             vst_host: None,
+            fetch_loopback: false,
+            youtube_base: None,
         }
     }
 }
@@ -47,7 +58,9 @@ impl Default for AppConfig {
 impl AppConfig {
     /// Builds a config from `REFTHING_HOST`, `REFTHING_PORT`,
     /// `REFTHING_DATA_DIR`, `REFTHING_STATIC_DIR`, `REFTHING_BOARDS_DIR` and
-    /// `REFTHING_VST_HOST` environment variables, falling back to defaults.
+    /// `REFTHING_VST_HOST` environment variables (and the test harness's
+    /// `REFTHING_FETCH_LOOPBACK` and `REFTHING_YOUTUBE_BASE`), falling back
+    /// to defaults.
     ///
     /// # Errors
     /// Returns [`CoreError::Config`] if `REFTHING_PORT` is not a valid `u16`.
@@ -85,6 +98,9 @@ impl AppConfig {
         if let Some(program) = lookup("REFTHING_VST_HOST").filter(|v| !v.is_empty()) {
             config.vst_host = Some(PathBuf::from(program));
         }
+
+        config.fetch_loopback = lookup("REFTHING_FETCH_LOOPBACK").is_some_and(|v| v == "1");
+        config.youtube_base = lookup("REFTHING_YOUTUBE_BASE").filter(|v| !v.is_empty());
 
         Ok(config)
     }

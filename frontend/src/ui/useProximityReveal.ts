@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useState } from 'react';
+import { type RefObject, useEffect, useRef, useState } from 'react';
 
 /** How close (px) the pointer must come to a hidden group to reveal it. */
 export const REVEAL_DISTANCE_PX = 56;
@@ -11,18 +11,22 @@ const canHover = () =>
 
 /**
  * Auto-hiding chrome: true while the pointer is within `REVEAL_DISTANCE_PX`
- * of `element` (or `pinned` holds — an open panel, keyboard focus inside).
- * While a button is held (a drag on the board) nothing new reveals, so a
- * gesture passing the corner doesn't flash the chrome. Devices without
- * hover always show it.
+ * of `element` — of any of them, given several (a player's controls reveal
+ * as one section, over the item or over their strip under it) — or `pinned`
+ * holds (an open panel, keyboard focus inside). While a button is held (a
+ * drag on the board) nothing new reveals, so a gesture passing the corner
+ * doesn't flash the chrome. Devices without hover always show it.
  */
 export function useProximityReveal(
-  element: RefObject<HTMLElement | null>,
+  element: RefObject<HTMLElement | null> | readonly RefObject<HTMLElement | null>[],
   pinned: boolean,
   distance = REVEAL_DISTANCE_PX,
 ): boolean {
   const [near, setNear] = useState(false);
   const hoverless = !canHover();
+  // Read through a ref: a list built at the call site is new each render.
+  const watched = useRef<readonly RefObject<HTMLElement | null>[]>([]);
+  watched.current = Array.isArray(element) ? element : [element];
 
   useEffect(() => {
     if (hoverless) return;
@@ -46,11 +50,18 @@ export function useProximityReveal(
     };
     const check = () => {
       frame = 0;
-      const rect = element.current?.getBoundingClientRect();
-      if (!rect || !last) return;
-      const dx = Math.max(rect.left - last.clientX, 0, last.clientX - rect.right);
-      const dy = Math.max(rect.top - last.clientY, 0, last.clientY - rect.bottom);
-      const inside = Math.hypot(dx, dy) <= distance;
+      if (!last) return;
+      const pointer = last;
+      const rects = watched.current.flatMap((ref) => {
+        const rect = ref.current?.getBoundingClientRect();
+        return rect ? [rect] : [];
+      });
+      if (rects.length === 0) return;
+      const inside = rects.some((rect) => {
+        const dx = Math.max(rect.left - pointer.clientX, 0, pointer.clientX - rect.right);
+        const dy = Math.max(rect.top - pointer.clientY, 0, pointer.clientY - rect.bottom);
+        return Math.hypot(dx, dy) <= distance;
+      });
       // Mid-drag: keep what's showing, reveal nothing new.
       if (last.buttons !== 0 && !current) return;
       set(inside);
@@ -69,7 +80,7 @@ export function useProximityReveal(
       if (frame) cancelAnimationFrame(frame);
       if (hideTimer) clearTimeout(hideTimer);
     };
-  }, [element, hoverless, distance]);
+  }, [hoverless, distance]);
 
   return hoverless || pinned || near;
 }

@@ -335,7 +335,7 @@ be killed).
   | MIME        | `type`  | Placement (world px)                          | Poster job     |
   |:------------|:--------|:----------------------------------------------|:---------------|
   | `image/…`   | `image` | true size, long edge capped at 1600 (else 256²) | `pyramid`      |
-  | `video/…`   | `video` | frame size via ffprobe, capped at 1600 (else 480×270) | `media_poster` |
+  | `video/…`   | `video` | the picture's size as shown (ffprobe: frame size × sample aspect ratio, turned by its rotation), capped at 1600 (else 480×270) | `media_poster` |
   | `audio/…`   | `audio` | 480×120 (a waveform strip)                    | `media_poster` |
   | `model/…`, `application/x-blender` | `model` | 640×480 viewport | none (the client renders) |
   | anything    | `file`  | 200×240 card                                  | none           |
@@ -349,6 +349,39 @@ be killed).
 - Errors: 404 unknown board, 400 invalid `meta` part, 413 over the 1 GiB
   limit. A crash between store and commit leaves at worst an unreferenced
   blob, which the GC sweeps.
+
+### Fetch — `POST /api/boards/{id}/items:fetch`
+
+Pictures dragged in from a web browser: the drag carries addresses, so the
+server downloads them and lands each like a dropped file.
+
+```json
+{ "urls": ["https://example.com/a.jpg"], "x": 120.0, "y": 40.0 }
+```
+
+- `urls`: 1–16 addresses. `x` / `y` (optional): the first file's top-left;
+  later ones cascade down-right in 24 px steps.
+- **Response: 202**, the ingest response plus the addresses that did not
+  become items: `{ "seq", "items": [ … as above … ], "failed": [{ "url",
+  "reason" }] }`. `reason` is a few words for a notice ("that address isn't
+  a picture", "larger than 256 MB", "the site answered 404 Not Found", …).
+- Downloads follow `SECURITY.md` → "Dragged addresses": `http(s)` only, never
+  this computer or a link-local / multicast / broadcast address (checked for
+  every address a name resolves to, and again on each of at most 5
+  redirects; private networks are allowed), no proxy, no cookies, at most
+  256 MB, and only pictures, video and audio are kept.
+- Errors: 404 unknown board, 400 no addresses or more than 16. One address
+  failing is reported in `failed`, not as an error.
+
+### YouTube lookup — `POST /api/youtube:resolve`
+
+`{ "id": "dQw4w9WgXcQ" }` → **200** `{ "id", "title", "author", "thumb" }`:
+the video's title and channel (YouTube's oEmbed) and its best thumbnail,
+stored as a blob (`thumb` is its `BlobInfo`). Either part is `null` when its
+lookup failed (offline): the board still makes the `youtube` item, which
+then draws as a card. 400 for an id that isn't 11 of `A–Z a–z 0–9 - _`. The
+lookups go out under the same rules as `items:fetch`. The item itself is
+made by the client (`restore_item`, `type = youtube`).
 
 ### Texture upload — `POST /api/blobs`
 

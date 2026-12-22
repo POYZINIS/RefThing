@@ -43,8 +43,15 @@ core engine, schema, or sync protocol:
    rendered camera and mounted while the item is the lone selection (see
    `components/MediaPlayer.tsx`); a `[double_click]` binding target and a
    context-menu entry drive it. Keep the selection shell live under it:
-   the element takes no pointer events, and each control sits above the
-   shell and reveals on its own (`ui/useProximityReveal.ts`).
+   the element takes no pointer events, and the controls sit above the
+   shell in sections that reveal together (`ui/useProximityReveal.ts`
+   takes several elements: the bar over the item and its strip under it
+   are one zone).
+
+   A type with **no file of its own** (a palette, a colour wheel, a plugin,
+   a YouTube video, a drawn line) skips step 1: the board makes it with a
+   `restore_item` op (`color/items.ts` `toolItem`, and `TOOL_TYPES` there so
+   the board keeps it), and everything it is lives in its metadata.
 3. **Nothing else.** The canvas engine, camera, spatial index, persistence
    schema and sync protocol don't depend on item type. If you find yourself
    editing any of them to add a type, stop: the handler/renderer extension
@@ -83,10 +90,12 @@ poster.
 
 | `type`  | Poster                                   | Live                   | Open / download |
 |:--------|:-----------------------------------------|:-----------------------|:----------------|
-| `image` | image pyramid (GIFs animate)             | —                      | Download        |
-| `video` | ffmpeg frame → pyramid; card until ready | `<video>` over the item | Download        |
-| `audio` | waveform tile (decoded in-process; ffmpeg for WMA/AC-3/AMR) → pyramid; card until ready | `<audio>` mini-player | Download        |
-| `file`  | card (extension badge, name, size)       | —                      | double-click Open, Download |
+| `image` | image pyramid (GIFs animate on the canvas) | GIF: play / pause and a timeline bar | Download |
+| `video` | ffmpeg frame → pyramid, at the picture's own shape; card until ready | `<video>` over the item | Download |
+| `audio` | waveform tile (decoded in-process; ffmpeg for WMA/AC-3/AMR) → pyramid; card until ready | `<audio>` mini-player | Download |
+| `file`  | card (extension badge, name, size); a PDF draws its page (PDF.js, client-side) | PDF: the page bar | double-click Open (a PDF: zoom to it; Open is in its menu), Download |
+| `youtube` | the video's thumbnail (no blob: a card) | `youtube-nocookie.com` embed, held to its clip | Watch on YouTube |
+| `stroke` | the line itself, drawn by the canvas (no blob) | its joints, while it is the lone selection | — |
 
 The originals stream from `/blob/{hash}/full`, which honors `Range`, so
 seeking works. An unrecognized file is served as `application/octet-stream`,

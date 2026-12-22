@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   type BatchOp,
   type BatchRequestOp,
+  type BlobInfo,
   type BoardEvent,
   type BoardSnapshot,
   type BoardSummary,
@@ -9,7 +10,9 @@ import {
   createTag as createTagApi,
   deleteBoard as deleteBoardApi,
   deleteTag as deleteTagApi,
+  type FetchResponse,
   fetchBoard,
+  fetchUrls,
   type ImportResult,
   type IngestResponse,
   importBoard as importBoardApi,
@@ -56,8 +59,20 @@ type BoardState = {
     /** Deliver the placement ops (the app's optimistic write queue). */
     place?: (ops: BatchRequestOp[]) => void,
   ) => Promise<void>;
+  /** Addresses dragged in from a web browser: the server downloads them,
+   *  then they land like {@link ingest}'s files. Resolves to the addresses
+   *  that failed, with why. */
+  ingestUrls: (
+    urls: string[],
+    at?: { x: number; y: number },
+    camera?: Camera,
+    place?: (ops: BatchRequestOp[]) => void,
+  ) => Promise<FetchResponse['failed']>;
   /** Put freshly ingested items and blobs into the open board's snapshot. */
   addIngested: (boardId: string, response: IngestResponse) => void;
+  /** Blobs an item about to be made will show (a video's thumbnail): in
+   *  the open board's snapshot first, so the item draws them at once. */
+  addBlobs: (blobs: BlobInfo[]) => void;
   saveViewport: (viewportState: { x: number; y: number; zoom: number }) => Promise<void>;
   createTag: (name: string, color?: string | null) => Promise<Tag>;
   renameTag: (tagId: string, name: string) => Promise<Tag>;
@@ -106,6 +121,42 @@ const plural = (count: number, one: string) => `${count} ${one}${count === 1 ? '
 
 /** poster_ready notices for items not in the snapshot yet (by item id). */
 const earlyPosters = new Map<string, { ready: (string | number)[]; rev?: number }>();
+
+/** Files the server just made items of (a drop's uploads, a browser drag's
+ *  downloads) arrive on the board: shown at once from what the server sent
+ *  back — no board refetch (a big board took seconds to come back before a
+ *  drop showed) — then, with a drop point, each sized to the camera
+ *  (natural pixels on screen, capped to the view) and the drop centred on
+ *  that point. Sizes are known only now, after the server probed each file. */
+async function arrive(
+  boardId: string,
+  response: IngestResponse,
+  at: { x: number; y: number } | undefined,
+  camera: Camera,
+  place: ((ops: BatchRequestOp[]) => void) | undefined,
+): Promise<void> {
+  const store = useBoardStore.getState();
+  store.addIngested(boardId, response);
+  if (!at || response.items.length === 0) return;
+  const sizes = response.items.map((item) => arrivalSize(item, camera));
+  const corners = arrangeDrop(sizes, at, DROP_GAP / (camera.zoom > 0 ? camera.zoom : 1));
+  const ops = response.items.map((item, index) => ({
+    kind: 'update' as const,
+    op_id: crypto.randomUUID(),
+    item_id: item.item_id,
+    fields: { ...(corners[index] ?? at), ...sizes[index] },
+  }));
+  if (place) {
+    place(ops);
+    return;
+  }
+  const { seq } = await submitBatch(boardId, {
+    base_seq: useBoardStore.getState().snapshot?.seq ?? response.seq,
+    client_id: CLIENT_ID,
+    ops,
+  });
+  useBoardStore.getState().applyOps(ops, seq);
+}
 
 /** Unacknowledged optimistic ops (registered by the active BatchQueue). */
 let pendingOpsSource: (() => BatchOp[]) | null = null;
@@ -269,32 +320,7 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     set({ busy: `Adding ${plural(files.length, 'file')}…`, error: null });
     try {
       const response = await ingestFiles(boardId, files, at);
-      // Show the files at once from what the server sent back — no board
-      // refetch (a big board took seconds to come back before a drop showed).
-      get().addIngested(boardId, response);
-      // Size each file to the camera (natural pixels on screen, capped to
-      // the view) and centre the drop on the point it landed — sizes are
-      // known only now, after the server probed each file.
-      if (at && response.items.length > 0) {
-        const sizes = response.items.map((item) => arrivalSize(item, camera));
-        const corners = arrangeDrop(sizes, at, DROP_GAP / (camera.zoom > 0 ? camera.zoom : 1));
-        const ops = response.items.map((item, index) => ({
-          kind: 'update' as const,
-          op_id: crypto.randomUUID(),
-          item_id: item.item_id,
-          fields: { ...(corners[index] ?? at), ...sizes[index] },
-        }));
-        if (place) {
-          place(ops);
-        } else {
-          const { seq } = await submitBatch(boardId, {
-            base_seq: get().snapshot?.seq ?? response.seq,
-            client_id: CLIENT_ID,
-            ops,
-          });
-          get().applyOps(ops, seq);
-        }
-      }
+      await arrive(boardId, response, at, camera, place);
     } catch (error: unknown) {
       set({
         loading: false,
@@ -303,6 +329,33 @@ export const useBoardStore = create<BoardState>((set, get) => ({
     } finally {
       set({ busy: null });
     }
+  },
+
+  async ingestUrls(urls, at, camera = { zoom: 1, width: 0, height: 0 }, place) {
+    const boardId = get().activeBoardId;
+    if (!boardId || urls.length === 0) return [];
+    set({ busy: `Downloading ${plural(urls.length, 'picture')}…`, error: null });
+    try {
+      const response = await fetchUrls(boardId, urls, at);
+      await arrive(boardId, response, at, camera, place);
+      return response.failed;
+    } catch (error: unknown) {
+      set({ error: error instanceof Error ? error.message : 'Could not download the pictures' });
+      return [];
+    } finally {
+      set({ busy: null });
+    }
+  },
+
+  addBlobs(added) {
+    if (added.length === 0) return;
+    set((state) => {
+      const snapshot = state.snapshot;
+      if (!snapshot) return state;
+      const blobs = new Map(snapshot.blobs.map((blob) => [blob.hash, blob]));
+      for (const blob of added) blobs.set(blob.hash, { ...blobs.get(blob.hash), ...blob });
+      return { snapshot: { ...snapshot, blobs: [...blobs.values()] } };
+    });
   },
 
   addIngested(boardId, response) {

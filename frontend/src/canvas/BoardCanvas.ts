@@ -1,6 +1,15 @@
-import { Application, Container, Graphics, type Texture } from 'pixi.js';
+import { Application, Color, Container, Graphics, Texture } from 'pixi.js';
 import type { BlobInfo, Group, Item, Note } from '@/api/client';
 import { isBoardItem } from '@/color/items';
+import {
+  distanceToPath,
+  loosened,
+  pulledJoints,
+  type StrokeStyle,
+  strokeClip,
+  visiblePath,
+} from '@/draw/strokes';
+import type { PdfInfo } from '@/pdf/pages';
 import { isDesktop } from '@/shell/desktop';
 import { frameWidth, vstFrames } from '@/vst/frames';
 import {
@@ -17,19 +26,22 @@ import {
   vstUnit,
 } from '@/vst/items';
 import { clampZoom, screenToWorld, wheelZoomFactor } from './coordinates';
-import { NodeInteractionController } from './NodeInteractionController';
+import { type DrawnPath, NodeInteractionController } from './NodeInteractionController';
 import { itemToNode, noteToNode } from './nodes/adapters';
 import type { CardTextureSource } from './nodes/CardTextureSource';
 import type { PaletteTextureSource, WheelTextureSource } from './nodes/ColorTextureSources';
-import type { GifTextureSource } from './nodes/GifTextureSource';
+import type { GifState, GifTextureSource } from './nodes/GifTextureSource';
 import { type ModelTextureSource, modelTextureScale } from './nodes/ModelTextureSource';
 import type { ModelSettings } from './nodes/modelView';
-import type { NodeRenderer } from './nodes/NodeRenderer';
+import type { NodeRenderer, RenderFrame } from './nodes/NodeRenderer';
 import { type NoteTextureSource, noteTextureScale } from './nodes/NoteTextureSource';
+import type { PdfTextureSource } from './nodes/PdfTextureSource';
 import { type PyramidTextureSource, pyramidLevel } from './nodes/PyramidTextureSource';
 import { nodeKindRegistry } from './nodes/registry';
-import type { CanvasNode, NodeChange, SpriteNode } from './nodes/types';
+import { draw as drawStroke, type StrokeFrame } from './nodes/StrokeRenderer';
+import type { BoardNode, CanvasNode, NodeChange, SpriteNode } from './nodes/types';
 import type { VstCardView, VstTextureSource } from './nodes/VstTextureSource';
+import type { YoutubeTextureSource } from './nodes/YoutubeTextureSource';
 import { themeColor } from './theme';
 import type { Guide, Rect } from './transform';
 import {
@@ -98,6 +110,10 @@ type CanvasOptions = {
   onNodesChange?: (changes: NodeChange[]) => void;
   /** A right press bound to `move_window` (desktop shell drags the window). */
   onMoveWindow?: (event: PointerEvent) => void;
+  /** A PDF's page count and first page's shape, once its document opens. */
+  onPdfInfo?: (hash: string, info: PdfInfo) => void;
+  /** The draw tool drew a path. */
+  onDraw?: (drawn: DrawnPath) => void;
   snapToGrid?: boolean;
 };
 
@@ -122,6 +138,12 @@ export class BoardCanvas {
   });
   private readonly noteTextures: NoteTextureSource = nodeKindRegistry.note.textureSourceFactory();
   private readonly cardTextures: CardTextureSource = nodeKindRegistry.file.textureSourceFactory();
+  private readonly youtubeTextures: YoutubeTextureSource =
+    nodeKindRegistry.youtube.textureSourceFactory({ onChange: () => this.renderVisible() });
+  private readonly pdfTextures: PdfTextureSource = nodeKindRegistry.pdf.textureSourceFactory({
+    onChange: () => this.renderVisible(),
+    onPdfInfo: (hash, info) => this.options.onPdfInfo?.(hash, info),
+  });
   private readonly paletteTextures: PaletteTextureSource =
     nodeKindRegistry.palette.textureSourceFactory();
   private readonly wheelTextures: WheelTextureSource =
@@ -135,6 +157,19 @@ export class BoardCanvas {
   private cablesDrawn = false;
   private cableColor: string | null = null;
   private cablePreview: CablePreview | null = null;
+  /** The line being drawn (over everything), the draw tool's style while it
+   *  is on, and the board's ink (the theme's text colour). */
+  private readonly drawLayer = new Graphics();
+  private drawStyle: StrokeStyle | null = null;
+  private inkColor: number | null = null;
+  /** The nodes by id (the live objects: a drag's mutations show). */
+  private nodeById = new Map<string, CanvasNode>();
+  /** Lines shown with other joints than their own (a joint being dragged). */
+  private readonly strokePreviews = new Map<string, readonly { x: number; y: number }[]>();
+  /** Each line on screen as last drawn — a press hits what is drawn. */
+  private readonly strokeFrames = new Map<string, StrokeFrame>();
+  /** The nodes the selection shell's gesture in progress moves. */
+  private gestureIds: ReadonlySet<string> = new Set();
   /** The board's plugin nodes, what the plugin host last said of them, and
    *  what follows from both: each card's face and the cables that carry. */
   private vstNodes = new Map<string, SpriteNode>();
@@ -189,6 +224,8 @@ export class BoardCanvas {
         zoom: () => this.renderedViewport.zoom,
         worldPoint: (clientX, clientY) => this.worldPoint(clientX, clientY),
         drawBoxSelect: (origin, current) => this.drawBoxSelect(origin, current),
+        drawPath: (points) => this.drawPath(points),
+        hits: (node, point, slop) => this.strokeHit(node, point, slop),
       },
       {
         onSelectionChange: (nodeId) => this.options.onSelectionChange?.(nodeId),
@@ -202,6 +239,7 @@ export class BoardCanvas {
         onDragPreview: (changes) => this.options.onDragPreview?.(changes),
         onGuides: (guides) => this.options.onGuides?.(guides),
         onNodesChange: (changes) => this.options.onNodesChange?.(changes),
+        onDraw: (drawn) => this.options.onDraw?.(drawn),
       },
       options.snapToGrid ?? false,
     );
@@ -229,6 +267,9 @@ export class BoardCanvas {
     this.scene.addChild(this.groupBackdrop);
     this.cableLayer.zIndex = Number.MAX_SAFE_INTEGER;
     this.scene.addChild(this.cableLayer);
+    this.drawLayer.zIndex = Number.MAX_SAFE_INTEGER;
+    this.drawLayer.eventMode = 'none';
+    this.scene.addChild(this.drawLayer);
     this.applyViewport();
     this.app.canvas.addEventListener('pointerdown', this.onPointerDown);
     this.app.canvas.addEventListener('pointermove', this.onPointerMove);
@@ -316,6 +357,7 @@ export class BoardCanvas {
           return inFlight;
         })
       : next;
+    this.nodeById = new Map(this.nodes.map((node) => [node.id, node]));
     // One strict paint order shared by the renderer and the hit test: model
     // z first; items and notes may share a z value, so ties break by kind
     // (notes above) and then id — never by whatever order Pixi mounted them.
@@ -354,7 +396,11 @@ export class BoardCanvas {
     for (const blob of blobs.values()) if (blob.mime_type === 'image/gif') gifHashes.add(blob.hash);
     this.gifTextures.sync(
       gifHashes,
-      new Set(this.nodes.flatMap((node) => (node.kind === 'gif' ? [node.blobHash] : []))),
+      new Map(
+        this.nodes.flatMap((node) =>
+          node.kind === 'gif' ? [[node.id, node.blobHash] as const] : [],
+        ),
+      ),
     );
     this.renderVisible();
   }
@@ -407,6 +453,7 @@ export class BoardCanvas {
    *  the theme, and note textures key on it). */
   redraw(): void {
     this.cableColor = null;
+    this.inkColor = null;
     this.renderVisible();
   }
 
@@ -417,6 +464,83 @@ export class BoardCanvas {
     this.vstPending = pending;
     this.refreshPlugins();
     this.renderVisible();
+  }
+
+  /**
+   * The draw tool on (with the style the next line takes) or off (null).
+   * While it is on, a drag draws (bindings `draw`) and the board shows a
+   * crosshair; the board's other presses (pan, drag-zoom) still work.
+   */
+  setDrawTool(style: StrokeStyle | null): void {
+    this.drawStyle = style;
+    this.controller.drawing = style !== null;
+    // No node's own cursor (grab) while drawing: the crosshair everywhere.
+    this.scene.interactiveChildren = style === null;
+    const events = this.app.renderer?.events;
+    if (events) events.cursorStyles.default = style ? 'crosshair' : 'inherit';
+    if (this.initialized) this.app.canvas.style.cursor = style ? 'crosshair' : '';
+  }
+
+  /** The line being drawn, as drawn so far (world px); null clears it. */
+  private drawPath(points: readonly { x: number; y: number }[] | null): void {
+    if (!points || !this.drawStyle) {
+      this.drawLayer.clear();
+      return;
+    }
+    drawStroke(this.drawLayer, {
+      joints: points,
+      style: { ...this.drawStyle, smooth: false },
+      ink: this.ink(),
+    });
+  }
+
+  /** Show a line through `joints` (world px) instead of its own while a
+   *  joint is dragged; null: its own again. */
+  previewStroke(nodeId: string, joints: readonly { x: number; y: number }[] | null): void {
+    if (joints) this.strokePreviews.set(nodeId, joints);
+    else this.strokePreviews.delete(nodeId);
+    this.renderVisible();
+  }
+
+  /** The node a line's end joins at a client point: the topmost there that
+   *  isn't itself a line. */
+  joinableAt(clientX: number, clientY: number): CanvasNode | null {
+    return this.controller.joinableAt(this.worldPoint(clientX, clientY)) as CanvasNode | null;
+  }
+
+  /** The board's ink: the theme's strongest text colour. */
+  private ink(): number {
+    this.inkColor ??= new Color(themeColor('--color-text-strong', '#1a2333')).toNumber();
+    return this.inkColor;
+  }
+
+  /** The nodes a gesture of the selection shell is moving now (a line
+   *  moved by one goes where it takes it); empty when it ends. */
+  setGesture(ids: ReadonlySet<string>): void {
+    this.gestureIds = ids;
+  }
+
+  /** Whether a press at `point` is on a drawn line, by the path drawn for
+   *  it (stopped short of its nodes); null for anything else, or a line not
+   *  drawn yet — the node's own test decides. */
+  private strokeHit(
+    node: BoardNode,
+    point: { x: number; y: number },
+    slop: number,
+  ): boolean | null {
+    if (node.kind !== 'stroke') return null;
+    const frame = this.strokeFrames.get(node.id);
+    if (!frame) return null;
+    const path = visiblePath(frame.joints, frame.style, frame.clip);
+    return distanceToPath(point, path) <= frame.style.width / 2 + slop;
+  }
+
+  /** Where a node is now (a drawn line's joined end follows it). */
+  private boxOf(
+    id: string,
+  ): { x: number; y: number; width: number; height: number; rotation: number } | null {
+    const node = this.nodeById.get(id);
+    return node ? node : null;
   }
 
   /** Show a cable being dragged (world points); null ends it. */
@@ -603,6 +727,34 @@ export class BoardCanvas {
     return { ...bounds, x: bounds.x + rect.left, y: bounds.y + rect.top };
   }
 
+  /** A GIF item's timeline (null until its frames are decoded). */
+  gifState(nodeId: string): GifState | null {
+    return this.gifTextures.state(nodeId);
+  }
+
+  setGifPlaying(nodeId: string, playing: boolean): void {
+    this.gifTextures.setPlaying(nodeId, playing);
+  }
+
+  seekGif(nodeId: string, ms: number): void {
+    this.gifTextures.seek(nodeId, ms);
+  }
+
+  seekGifFrame(nodeId: string, index: number): void {
+    this.gifTextures.seekFrame(nodeId, index);
+  }
+
+  /** A PDF item's document: its page count and first page's shape (null
+   *  until it opens). */
+  pdfInfo(hash: string): PdfInfo | null {
+    return this.pdfTextures.info(hash);
+  }
+
+  /** Test/debug hook: what a PDF item shows ('card', 'page N', 'error: …'). */
+  pdfStatus(nodeId: string, hash: string): string {
+    return this.pdfTextures.status(nodeId, hash);
+  }
+
   /** What a node shows right now (a GIF's current frame, an image's
    *  loaded level), for sampling its colours. */
   nodeImage(nodeId: string): CanvasImageSource | null {
@@ -683,6 +835,8 @@ export class BoardCanvas {
     this.pyramidTextures.dispose();
     this.noteTextures.dispose();
     this.cardTextures.dispose();
+    this.youtubeTextures.dispose();
+    this.pdfTextures.dispose();
     this.modelTextures.dispose();
     this.paletteTextures.dispose();
     this.wheelTextures.dispose();
@@ -698,10 +852,15 @@ export class BoardCanvas {
       if (!nextIds.has(id)) {
         renderer.destroy();
         this.renderers.delete(id);
+        this.strokeFrames.delete(id);
       }
     }
     const visibleNotes = new Set<string>();
+    // What gestures move this frame (worked out at the first line drawn).
+    let moving: ReadonlySet<string> | null = null;
     const visibleCards = new Set<string>();
+    const visibleVideos = new Set<string>();
+    const visiblePdfs = new Set<string>();
     const visibleModels = new Set<string>();
     const visibleTools = new Set<string>();
     const visiblePlugins = new Set<string>();
@@ -723,11 +882,56 @@ export class BoardCanvas {
         this.renderers.set(node.id, renderer);
       }
       let texture: Texture;
+      let fit: RenderFrame['fit'];
+      let backdrop: RenderFrame['backdrop'];
+      let stroke: StrokeFrame | undefined;
       if (node.kind === 'note') {
         visibleNotes.add(node.id);
         texture = this.noteTextures.texture(node, this.levelFor(node));
       } else if (node.kind === 'file') {
         texture = card(node);
+      } else if (node.kind === 'youtube') {
+        // Its face keeps the video's proportions in any box, like a video.
+        visibleVideos.add(node.id);
+        texture = this.youtubeTextures.texture(node);
+        fit = 'contain';
+      } else if (node.kind === 'stroke') {
+        // A vector path: its joints where its joined nodes put them now,
+        // stopped short of those nodes.
+        texture = Texture.EMPTY;
+        if (node.stroke) {
+          const boxOf = (id: string) => this.boxOf(id);
+          // Moved by a gesture of its own, it goes where that takes it.
+          moving ??= new Set([...this.gestureIds, ...this.controller.draggedIds()]);
+          const own = moving.has(node.id) ? loosened(node.stroke, moving) : node.stroke;
+          const pulled = pulledJoints(own, node, boxOf);
+          const preview = this.strokePreviews.get(node.id);
+          let clip = strokeClip(own, boxOf);
+          // A joint being dragged: an end still where its node holds it
+          // stays stopped short; the end in hand goes where it is put.
+          if (clip && preview) {
+            const held = (a?: { x: number; y: number }, b?: { x: number; y: number }) =>
+              !!a && !!b && Math.hypot(a.x - b.x, a.y - b.y) < 1e-6;
+            clip = {
+              start: held(preview[0], pulled[0]) ? clip.start : null,
+              end: held(preview.at(-1), pulled.at(-1)) ? clip.end : null,
+            };
+          }
+          stroke = { joints: preview ?? pulled, style: node.stroke, ink: this.ink(), clip };
+          this.strokeFrames.set(node.id, stroke);
+        }
+      } else if (node.kind === 'pdf') {
+        // The page on show once it's rendered, at the size it's shown; the
+        // card until then, and with the reason when it can't be opened. A
+        // page keeps its own proportions in any box, on paper.
+        visiblePdfs.add(node.id);
+        const page = this.pdfTextures.page(node, zoom * dpr);
+        const error = page ? null : this.pdfTextures.error(node.blobHash);
+        texture = page ?? card(error ? { ...node, detail: `Can't open · ${error}` } : node);
+        if (page) {
+          fit = 'contain';
+          backdrop = 0xffffff;
+        }
       } else if (node.kind === 'palette') {
         visibleTools.add(node.id);
         texture = this.paletteTextures.texture(node, cardScale);
@@ -776,18 +980,26 @@ export class BoardCanvas {
         // when nothing could read the file — a video without ffmpeg).
         const poster = node.poster ? this.pyramidTextures.poster(node, this.levelFor(node)) : null;
         texture = poster ?? card(node);
+        // A video keeps its own proportions in any box, on black — as the
+        // player does over it (object-fit: contain).
+        if (poster && node.kind === 'video') fit = 'contain';
       } else {
         const source = node.kind === 'gif' ? this.gifTextures : this.pyramidTextures;
         texture = source.texture(node, this.levelFor(node));
       }
       renderer.sync(node, {
         texture,
+        fit,
+        backdrop,
+        stroke,
         grayscale: this.grayscale,
         hidden: node.id === this.hiddenNodeId,
       });
     }
     this.noteTextures.retain(visibleNotes);
     this.cardTextures.retain(visibleCards);
+    this.youtubeTextures.retain(visibleVideos);
+    this.pdfTextures.retain(visiblePdfs);
     this.modelTextures.retain(visibleModels);
     this.paletteTextures.retain(visibleTools);
     this.wheelTextures.retain(visibleTools);
@@ -1014,6 +1226,7 @@ export class BoardCanvas {
     if (this.gifTextures.tick(frame)) this.renderVisible();
     this.pyramidTextures.tick(); // frame clock for texture eviction
     this.modelTextures.tick();
+    this.pdfTextures.tick();
     const easing = 0.18;
     this.renderedViewport.x += (this.viewport.x - this.renderedViewport.x) * easing;
     this.renderedViewport.y += (this.viewport.y - this.renderedViewport.y) * easing;
@@ -1133,8 +1346,8 @@ export class BoardCanvas {
     this.controller.move(event);
   };
 
-  private readonly onPointerUp = (): void => {
-    this.controller.release();
+  private readonly onPointerUp = (event: PointerEvent): void => {
+    this.controller.release(event);
     this.panning = false;
     this.zoomDrag = null;
     this.options.onViewportChange?.(this.getViewport(), 'release');

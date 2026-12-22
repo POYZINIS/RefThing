@@ -590,3 +590,137 @@ async fn audio_gets_a_waveform_without_ffmpeg_and_old_ones_are_redrawn() {
         0
     );
 }
+
+/// A phone's portrait clip (a landscape frame shown a quarter turn) and a
+/// clip of wide pixels land at the size they are SHOWN at, with posters of
+/// that shape; one placed by an older install at its stored frame is
+/// reshaped at startup and its poster drawn again.
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn videos_are_the_shape_they_are_shown_at() {
+    use refthing_server::jobs::media_poster::{VIDEO_POSTER_REV, refit_videos};
+    if !ffmpeg_available() {
+        eprintln!("ffmpeg not installed: skipping video shape test");
+        return;
+    }
+    let app = spawn_app().await;
+    let board = boards::create(&app.state.pools.write, "b")
+        .await
+        .expect("board")
+        .id;
+    let scratch = app.dir.path().join("fixtures");
+    std::fs::create_dir_all(&scratch).expect("fixtures dir");
+    let source = "testsrc=duration=2:size=320x180:rate=10";
+    ffmpeg(
+        &scratch,
+        &["-f", "lavfi", "-i", source, "-pix_fmt", "yuv420p"],
+        "plain.mp4",
+    );
+    let plain = scratch.join("plain.mp4");
+    let plain = plain.to_str().expect("path");
+    let rotated = ffmpeg(
+        &scratch,
+        &["-display_rotation", "90", "-i", plain, "-c", "copy"],
+        "rotated.mp4",
+    );
+    let wide = ffmpeg(
+        &scratch,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=duration=2:size=320x240:rate=10",
+            "-vf",
+            "setsar=4/3",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+        "wide.mp4",
+    );
+    let rotated = ingest(&app, board, "portrait.mp4", rotated).await;
+    let wide = ingest(&app, board, "wide.mp4", wide).await;
+    jobs_settled(&app).await;
+
+    let aspect = |item: &Value| {
+        item["width"].as_f64().expect("width") / item["height"].as_f64().expect("height")
+    };
+    let base = app.base.clone();
+    let poster_aspect = |hash: String| {
+        let url = format!("{base}/blob/{hash}/medium");
+        async move {
+            let response = reqwest::get(url).await.expect("poster");
+            let poster = image::load_from_memory(&response.bytes().await.expect("bytes"))
+                .expect("the poster is an image");
+            f64::from(poster.width()) / f64::from(poster.height())
+        }
+    };
+    for (ingested, shown) in [(&rotated, 180.0 / 320.0), (&wide, 427.0 / 240.0)] {
+        let id = ingested["item_id"].as_str().expect("id");
+        let stored = item(&app, board, id).await;
+        assert!((aspect(&stored) - shown).abs() < 0.01, "{stored}");
+        let hash = ingested["blob_hash"].as_str().expect("hash").to_string();
+        let levels = blob_levels(&app, board, &hash).await;
+        assert_eq!(levels["thumb"]["rev"], VIDEO_POSTER_REV, "{levels}");
+        let drawn = poster_aspect(hash).await;
+        assert!((drawn - shown).abs() < 0.02, "poster {drawn} vs {shown}");
+    }
+
+    // An older install: the portrait clip at its stored frame, landscape.
+    let hash = rotated["blob_hash"].as_str().expect("hash").to_string();
+    let id = rotated["item_id"].as_str().expect("id");
+    let pools = &app.state.pools;
+    sqlx::query("UPDATE blobs SET width = 320, height = 180 WHERE hash = ?")
+        .bind(&hash)
+        .execute(&pools.write)
+        .await
+        .expect("legacy blob");
+    sqlx::query("UPDATE items SET x = 0, y = 0, width = 640, height = 360 WHERE blob_id = ?")
+        .bind(&hash)
+        .execute(&pools.write)
+        .await
+        .expect("legacy item");
+    sqlx::query("UPDATE blob_derivatives SET rev = 0 WHERE blob_hash = ?")
+        .bind(&hash)
+        .execute(&pools.write)
+        .await
+        .expect("legacy poster");
+    // A second item of the same clip, resized on purpose: left alone.
+    sqlx::query(
+        "INSERT INTO items (id, board_id, type, blob_id, x, y, width, height) \
+         VALUES (?, ?, 'video', ?, 0, 0, 500, 500)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(board)
+    .bind(&hash)
+    .execute(&pools.write)
+    .await
+    .expect("square item");
+
+    assert_eq!(
+        refit_videos(pools, &app.state.blob_store, &app.state.jobs)
+            .await
+            .expect("refit"),
+        1
+    );
+    jobs_settled(&app).await;
+    let stored = item(&app, board, id).await;
+    // Turned round its centre (320, 180), the long edge kept.
+    assert_eq!(
+        (
+            stored["x"].as_f64(),
+            stored["y"].as_f64(),
+            stored["width"].as_f64(),
+            stored["height"].as_f64()
+        ),
+        (Some(140.0), Some(-140.0), Some(360.0), Some(640.0))
+    );
+    let levels = blob_levels(&app, board, &hash).await;
+    assert_eq!(levels["thumb"]["rev"], VIDEO_POSTER_REV);
+    // Nothing left to do on the next start.
+    assert_eq!(
+        refit_videos(pools, &app.state.blob_store, &app.state.jobs)
+            .await
+            .expect("refit"),
+        0
+    );
+}

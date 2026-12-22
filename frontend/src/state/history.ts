@@ -37,11 +37,16 @@ export function mergePatch(target: Json, patch: Json): Json {
 }
 
 /** The merge patch that undoes `patch` applied to `target`: every key the
- *  patch names goes back to its old value, or `null` if it didn't exist. */
+ *  patch names goes back to its old value, or `null` if it didn't exist —
+ *  at every depth. (A patch into an object that was there merges into it,
+ *  so its undo must be a patch into it too: restoring the old object whole
+ *  would merge, and keep the keys the patch added.) */
 function inverseMergePatch(target: Json, patch: Json): Json {
   const inverse: Json = {};
-  for (const key of Object.keys(patch)) {
-    inverse[key] = key in target ? target[key] : null;
+  for (const [key, value] of Object.entries(patch)) {
+    const old = target[key];
+    inverse[key] =
+      isObject(value) && isObject(old) ? inverseMergePatch(old, value) : key in target ? old : null;
   }
   return inverse;
 }

@@ -1,5 +1,8 @@
 import type { BlobInfo, Item, ItemPatch, Note } from '@/api/client';
 import { paletteColors, wheelState } from '@/color/items';
+import { distanceToPath, STROKE_TYPE, strokeFrom, strokePath, worldJoints } from '@/draw/strokes';
+import { clipLabel, YOUTUBE_TYPE, youtubeClip } from '@/media/youtube';
+import { pdfState } from '@/pdf/pages';
 import { VST_TYPE, vstInfo, vstTarget, vstView } from '@/vst/items';
 import { type Crop, FULL_CROP } from '../transform';
 import { cardDetail, itemKind, POSTER_LEVELS } from './itemKind';
@@ -23,6 +26,21 @@ export function itemToNode(item: Item, blob: BlobInfo | undefined, locked = fals
             .join(' · '),
         }
       : null;
+  // A video's card text: its title, and where it's from (and its clip).
+  const video = item.type === YOUTUBE_TYPE ? youtubeClip(item.metadata) : null;
+  const videoText =
+    item.type === YOUTUBE_TYPE
+      ? {
+          label: video?.title ?? 'YouTube video',
+          detail: ['YouTube', video ? clipLabel(video) : null].filter(Boolean).join(' · '),
+        }
+      : null;
+  // A drawn line: "Line" or "Arrow" on a card (its feature off: never).
+  const stroke = item.type === STROKE_TYPE ? strokeFrom(item.metadata) : null;
+  const strokeText = stroke
+    ? { label: stroke.end === 'arrow' || stroke.start === 'arrow' ? 'Arrow' : 'Line', detail: '' }
+    : null;
+  const cardText = pluginText ?? videoText ?? strokeText;
   return {
     id: item.id,
     kind,
@@ -39,14 +57,16 @@ export function itemToNode(item: Item, blob: BlobInfo | undefined, locked = fals
     groupId: item.group_id,
     locked,
     blobHash: hash,
-    label: pluginText?.label ?? blob?.original_filename ?? hash.slice(0, 12),
-    detail: pluginText?.detail ?? (blob ? cardDetail(blob, item.metadata.duration) : ''),
+    label: cardText?.label ?? blob?.original_filename ?? hash.slice(0, 12),
+    detail: cardText?.detail ?? (blob ? cardDetail(blob, item.metadata.duration) : ''),
     poster: !!blob && POSTER_LEVELS.some((level) => level in blob.levels),
     posterRev: blob?.levels.thumb?.rev ?? 0,
     capabilities: nodeKindRegistry[kind].capabilities,
     ...(kind === 'model' ? { model: modelSettings(item.metadata.model) } : {}),
     ...(kind === 'palette' ? { colors: paletteColors(item.metadata) } : {}),
     ...(kind === 'colorwheel' ? { wheel: wheelState(item.metadata) } : {}),
+    ...(kind === 'youtube' && video ? { youtube: video } : {}),
+    ...(kind === 'pdf' ? { pdf: pdfState(item.metadata) } : {}),
     ...(kind === 'vst'
       ? {
           vst: {
@@ -58,7 +78,26 @@ export function itemToNode(item: Item, blob: BlobInfo | undefined, locked = fals
         }
       : {}),
     ...nodeGeometry,
+    ...(kind === 'stroke' && stroke ? { stroke, containsPoint: onStroke } : {}),
   };
+}
+
+/** A press is on a drawn line when it is on the line (within `slop`), not
+ *  just inside the line's box. */
+function onStroke(this: SpriteNode, point: { x: number; y: number }, slop = 0): boolean {
+  const stroke = this.stroke;
+  if (!stroke) return nodeGeometry.containsPoint.call(this, point);
+  const reach = stroke.width / 2 + slop;
+  const bounds = this.rotatedBounds();
+  if (
+    point.x < bounds.left - reach ||
+    point.x > bounds.right + reach ||
+    point.y < bounds.top - reach ||
+    point.y > bounds.bottom + reach
+  )
+    return false;
+  const path = strokePath(worldJoints(stroke, this), stroke.smooth, stroke.width);
+  return distanceToPath(point, path) <= reach;
 }
 
 export function noteToNode(note: Note): NoteNode {

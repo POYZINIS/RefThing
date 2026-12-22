@@ -52,6 +52,25 @@ test('metadata updates merge (pipeline keys survive) and undo removes added keys
   assert.deepEqual(undone.items[0].metadata, item.metadata);
 });
 
+test('undo removes keys a patch added inside an object that was there', () => {
+  // A PDF's page turned for the first time: `pdf` was there, `page` wasn't.
+  const fitted = { ...snapshot, items: [{ ...item, metadata: { pdf: { aspect: 0.75 } } }] };
+  const ops = [
+    { kind: 'update', op_id: 'o', item_id: 'a', fields: { metadata: { pdf: { page: 2 } } } },
+  ];
+  const entry = prepareCommand(fitted, ops, 'Turn Page');
+  assert.deepEqual(entry.inverse[0].fields.metadata, { pdf: { page: null } });
+  const after = applyBoardOps(fitted, entry.forward);
+  assert.deepEqual(after.items[0].metadata, { pdf: { aspect: 0.75, page: 2 } });
+  assert.deepEqual(applyBoardOps(after, entry.inverse).items[0].metadata, {
+    pdf: { aspect: 0.75 },
+  });
+  // Replacing a value that wasn't an object restores it whole.
+  const odd = { ...snapshot, items: [{ ...item, metadata: { pdf: 3 } }] };
+  const replaced = prepareCommand(odd, ops, 'Turn Page');
+  assert.deepEqual(replaced.inverse[0].fields.metadata, { pdf: 3 });
+});
+
 test('a metadata update that changes nothing is dropped (no undo entry)', () => {
   const ops = [{ kind: 'update', op_id: 'o', item_id: 'a', fields: { metadata: { phash: 'p' } } }];
   assert.equal(prepareCommand(snapshot, ops, 'noop').forward.length, 0);

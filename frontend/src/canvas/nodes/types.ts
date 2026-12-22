@@ -1,4 +1,7 @@
 import type { WheelState } from '@/color/items';
+import type { Stroke } from '@/draw/strokes';
+import type { YoutubeClip } from '@/media/youtube';
+import type { PdfState } from '@/pdf/pages';
 import type { ModelSettings } from './modelView';
 import type { NoteStyle } from './noteText';
 export type NodeKind =
@@ -11,6 +14,9 @@ export type NodeKind =
   | 'palette'
   | 'colorwheel'
   | 'vst'
+  | 'youtube'
+  | 'pdf'
+  | 'stroke'
   | 'note';
 
 /** Kinds backed by an item + blob (everything but notes). */
@@ -53,7 +59,9 @@ export interface BoardNode {
   /** Member of a locked group (§6 RULE 3): no group-level transforms. */
   locked: boolean;
   readonly capabilities: NodeCapabilities;
-  containsPoint(point: WorldPoint): boolean;
+  /** Is the point on the node? `slop`: world px of give (a thin line is
+   *  hit within it; a box ignores it). */
+  containsPoint(point: WorldPoint, slop?: number): boolean;
   rotatedBounds(): WorldRect;
 }
 
@@ -77,6 +85,14 @@ export interface SpriteNode extends BoardNode {
   readonly colors?: string[];
   /** The colour wheel: its picker state and saved palettes. */
   readonly wheel?: WheelState;
+  /** YouTube videos: which video, its clip (in / out points) and title
+   *  (item metadata `youtube`). The blob, when there is one, is its
+   *  thumbnail. */
+  readonly youtube?: YoutubeClip;
+  /** PDFs: the page on show (item metadata `pdf`). */
+  readonly pdf?: PdfState;
+  /** Drawn lines: their joints, style and joined ends (metadata `stroke`). */
+  readonly stroke?: Stroke;
   /** Plugins: which one (item metadata `vst`), the plugin item its output
    *  is cabled to (`vst_to`) and the size of its own editor, once known
    *  (`vst_view`: the node is then a strip over that editor). */

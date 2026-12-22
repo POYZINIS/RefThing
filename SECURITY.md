@@ -26,6 +26,28 @@ public issue.
   Programs and scripts (`.exe`, `.bat`, `.ps1`, `.js`, `.lnk`, …) are never
   opened this way — a board from someone else could carry `cute.pdf.exe` —
   and stay downloadable.
+- **Dragged addresses.** A picture dragged in from a web browser arrives as
+  its address, which the server downloads — so the address is treated as
+  coming from a stranger's page. Only `http` / `https`, with no password in
+  it; never this computer itself, "no address", link-local (where cloud
+  metadata lives), multicast or broadcast — checked for an address written
+  in the link, for every address a name resolves to (the connection can
+  only go to the ones checked), and again on each of at most 5 redirects.
+  No proxy, no cookies, at most 256 MB, and only pictures, video and audio
+  are kept (`services/fetch_service.rs`). Addresses on your private network
+  are allowed: the page you dragged from could load them already.
+- **YouTube videos** play in a `youtube-nocookie.com` embed (YouTube's
+  privacy-enhanced mode: no tracking cookies until you play), sandboxed
+  without access to the app's pages, and the app only listens to messages
+  from that origin and that frame. The server looks up only a video's
+  thumbnail and title, by an id checked to be one, under the download
+  rules above. On the desktop, "Watch on YouTube" may open only
+  `https://www.youtube.com/watch…` addresses in your browser. Privacy mode
+  reduces tracking; YouTube can still show ads.
+- **PDFs** are drawn by PDF.js with no scripting engine (none is shipped,
+  so a PDF's JavaScript never runs) and XFA forms off, its parser in a
+  worker; its fonts and decoders come from the app
+  itself, so opening a PDF loads nothing from the internet.
 - **`.blend` files** are converted by Blender with `--factory-startup
   --disable-autoexec`, so scripts embedded in a file never run.
 - **Plugins (VST)** never run inside RefThing: a separate helper program

@@ -45,6 +45,11 @@ frontend/           React + PixiJS app (Vite)
                     model items to bitmaps (never in the main bundle)
   src/color/        colour: harmonies, palette sampling, the blob-less
                     palette / colorwheel items (pure, unit-tested)
+  src/media/        YouTube links, clips and the nocookie embed (pure)
+  src/pdf/          PDF.js (lazy): one shared worker, page rendering on
+                    the main thread, page maths (pages.ts — pure)
+  src/draw/         drawn lines: the `stroke` item, smoothing, joints,
+                    joining to nodes (strokes.ts — pure) + the tool state
   src/vst/          plugins: the blob-less `vst` item, ports and cable rules
                     (items.ts — pure, unit-tested), the board's plugin
                     gestures and menus (useVst.ts), the plugin's own editor

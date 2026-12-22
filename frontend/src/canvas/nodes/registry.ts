@@ -1,5 +1,6 @@
 import { PANEL_RADIUS, STRIP_RADIUS } from '@/color/wheelLayout';
 import { MIN_SCREEN_SIZE_PX } from '@/components/interactionConstants';
+import type { PdfInfo } from '@/pdf/pages';
 import { vstUnit } from '@/vst/items';
 import { CardTextureSource } from './CardTextureSource';
 import { PaletteTextureSource, WheelTextureSource } from './ColorTextureSources';
@@ -7,16 +8,21 @@ import { GifTextureSource } from './GifTextureSource';
 import { ModelTextureSource } from './ModelTextureSource';
 import type { NodeRenderer } from './NodeRenderer';
 import { NoteTextureSource } from './NoteTextureSource';
+import { PdfTextureSource } from './PdfTextureSource';
 import { PyramidTextureSource } from './PyramidTextureSource';
 import { SpriteRenderer } from './SpriteRenderer';
+import { StrokeRenderer } from './StrokeRenderer';
 import type { TextureSource } from './TextureSource';
 import type { CanvasNode, NodeCapabilities, NodeKind } from './types';
 import { VST_CARD_RADIUS, VstTextureSource } from './VstTextureSource';
+import { YoutubeTextureSource } from './YoutubeTextureSource';
 
 export type TextureSourceDeps = {
   onChange: () => void;
   /** Static-pyramid fallback for animated kinds whose decode fails. */
   fallback?: TextureSource;
+  /** PDFs: a document's page count and first page's shape, once known. */
+  onPdfInfo?: (hash: string, info: PdfInfo) => void;
 };
 
 export type NodeKindRegistration = {
@@ -111,6 +117,33 @@ export const nodeKindRegistry = {
     capabilities: { ...spriteCapabilities, flippable: false, rotatable: false },
     outlineRadius: (_width: number, _height: number, node: OutlinedNode) =>
       VST_CARD_RADIUS * vstUnit(node),
+  },
+  // YouTube videos: the thumbnail (the item's blob) under a play badge,
+  // title and clip times, painted here; a card-like face while there's no
+  // thumbnail. Playing is an embed over the item (components/YoutubePlayer).
+  youtube: {
+    rendererFactory: () => new SpriteRenderer(),
+    textureSourceFactory: (deps: TextureSourceDeps) => new YoutubeTextureSource(deps.onChange),
+    defaults: { freeTransform: false, minSize: MIN_SCREEN_SIZE_PX },
+    capabilities: { ...spriteCapabilities, flippable: false },
+  },
+  // PDFs: the page on show, rendered by PDF.js at the size it's shown (its
+  // card until the first render, or for good when it can't be opened). The
+  // page bar under it turns pages (components/PdfPlayer).
+  pdf: {
+    rendererFactory: () => new SpriteRenderer(),
+    textureSourceFactory: (deps: TextureSourceDeps) =>
+      new PdfTextureSource(deps.onChange, deps.onPdfInfo),
+    defaults: { freeTransform: false, minSize: MIN_SCREEN_SIZE_PX },
+    capabilities: { ...spriteCapabilities, flippable: false },
+  },
+  // Drawn lines: vector paths through their joints (StrokeRenderer), no
+  // texture. Hit on the line itself, not its box.
+  stroke: {
+    rendererFactory: () => new StrokeRenderer(),
+    textureSourceFactory: () => new CardTextureSource(),
+    defaults: { freeTransform: false, minSize: 1 },
+    capabilities: { ...spriteCapabilities, flippable: false },
   },
   file: {
     rendererFactory: () => new SpriteRenderer(),

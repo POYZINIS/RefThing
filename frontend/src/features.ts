@@ -16,9 +16,22 @@ export type Features = {
   /** Plugin items (VST3): their card, ports and cables. Off, they stay on
    *  the board as plain cards and no plugin is loaded. */
   vst: boolean;
+  /** YouTube videos: their thumbnail, and a privacy-enhanced embed to play
+   *  a clip of them. Off, they're cards. */
+  youtube: boolean;
+  /** PDF items: their pages, rendered by PDF.js, turned in place. Off,
+   *  they're cards. */
+  pdf: boolean;
 };
 
-const DEFAULTS: Features = { video: true, audio: true, model: true, vst: true };
+const DEFAULTS: Features = {
+  video: true,
+  audio: true,
+  model: true,
+  vst: true,
+  youtube: true,
+  pdf: true,
+};
 
 function load(): Features {
   try {

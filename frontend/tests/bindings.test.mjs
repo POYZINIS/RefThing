@@ -77,6 +77,7 @@ test('gesture roles follow the table, and an override rebinds them everywhere', 
       constrain: true,
       center: false,
       snap: false,
+      drawLine: true,
     },
   );
   assert.equal(
@@ -102,6 +103,8 @@ key = "u"
       constrain: false,
       center: true,
       snap: false,
+      // Roles the override doesn't name keep their keys.
+      drawLine: true,
     },
   );
   assert.equal(resolvePress(0, mods('primary', 'alt'), 'selection', custom), 'flip');
@@ -112,6 +115,27 @@ key = "u"
     'untouched entries remain',
   );
   assert.deepEqual([...heldModifiers(ev({ ctrlKey: true }))], ['primary']);
+});
+
+test("the draw tool draws with the left button; the board's other presses still work", () => {
+  assert.equal(resolvePress(0, mods(), 'draw', defaults), 'draw');
+  // Shift draws too (between two plugins it draws a line, not a cable).
+  assert.equal(resolvePress(0, mods('shift'), 'draw', defaults), 'draw');
+  assert.equal(resolvePress(1, mods(), 'draw', defaults), 'pan');
+  assert.equal(resolvePress(0, mods('z'), 'draw', defaults), 'drag_zoom');
+  assert.equal(resolvePress(2, mods(), 'draw', defaults), 'move_window');
+  // Off, a press on the board is the usual one.
+  assert.equal(resolvePress(0, mods(), 'empty', defaults), 'box_select');
+  assert.equal(resolveKey({ ...ev(), key: 'p' }, defaults), 'draw_tool');
+  assert.equal(resolveKey({ ...ev(), key: 'PageDown' }, defaults), 'next_page');
+  assert.equal(resolveKey({ ...ev(), key: 'PageUp' }, defaults), 'previous_page');
+  assert.equal(defaults.doubleClick.pdf, 'zoom_to_item');
+  const custom = loadBindings(`
+[gesture]
+draw_line = ["alt"]
+`);
+  assert.equal(gestureRoles(ev({ altKey: true }), () => false, custom).drawLine, true);
+  assert.equal(gestureRoles(ev({ shiftKey: true }), () => false, custom).drawLine, false);
 });
 
 test('a plugin port pulls a cable, and is rebindable like any press', () => {

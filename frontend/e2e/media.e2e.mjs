@@ -118,16 +118,23 @@ test('audio: a playhead through the waveform that you drag to seek; a precise tr
   assert.equal(await player.evaluate((element) => element.tagName), 'AUDIO');
   assert.match(await player.getAttribute('src'), /\/blob\/[0-9a-f]{64}\/full$/);
 
-  // Each control reveals on its own; the waveform's middle shows none.
+  // The controls come up together while the pointer is on the item, and go
+  // together when it leaves (no control blinks in and out on its own).
   const transport = page.locator('.media-transport');
+  const volume = page.locator('.media-volume');
+  await page.mouse.move(center.x, center.y + 200);
+  await page.waitForTimeout(300);
+  assert.equal(await opacityOf(transport), 0, 'nothing while the pointer is elsewhere');
+  assert.equal(await opacityOf(volume), 0);
   await page.mouse.move(center.x, center.y);
-  await page.waitForTimeout(500);
-  assert.equal(await opacityOf(transport), 0, 'nothing over the waveform body');
+  await page.waitForTimeout(300);
+  assert.equal(await opacityOf(transport), 1, 'the transport shows over the item');
+  assert.equal(await opacityOf(volume), 1, 'and the volume with it');
   assert.equal(await page.locator('.media-ruler').count(), 0, 'no ruler: the playhead seeks');
   const transportBox = await transport.boundingBox();
   await page.mouse.move(transportBox.x + 15, transportBox.y + transportBox.height / 2);
   await page.waitForTimeout(250);
-  assert.equal(await opacityOf(transport), 1, 'the transport shows near it');
+  assert.equal(await opacityOf(transport), 1, 'and stays while on it');
   assert.match(await transport.textContent(), /0:00\.\d{3}/, 'millisecond time');
 
   // Play: the playhead runs through the waveform.
@@ -277,7 +284,8 @@ test('volume slides out from its button, works, and nothing sticks after a click
   await page.waitForTimeout(300);
   assert.equal(await opacityOf(slider), 0, 'gone after moving off');
 
-  // Same for the transport after clicking play.
+  // The controls stay while the pointer is on the item, and a click on
+  // Play doesn't keep them up once it leaves.
   const transport = page.locator('.media-transport');
   const play = await transport.boundingBox();
   await page.mouse.move(play.x + 15, play.y + play.height / 2);
@@ -285,7 +293,10 @@ test('volume slides out from its button, works, and nothing sticks after a click
   await page.getByRole('button', { name: 'Play' }).click();
   await page.mouse.move(center.x + 120, center.y);
   await page.waitForTimeout(300);
-  assert.equal(await opacityOf(transport), 0, 'the transport hides after a click');
+  assert.equal(await opacityOf(transport), 1, 'still up over the item');
+  await page.mouse.move(center.x + 120, center.y + 200);
+  await page.waitForTimeout(300);
+  assert.equal(await opacityOf(transport), 0, 'the transport hides once off the item');
   await page.keyboard.press('Escape');
 });
 

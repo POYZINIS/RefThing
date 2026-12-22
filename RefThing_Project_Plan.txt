@@ -387,7 +387,7 @@ Done:
    PureRef 1.x files are refused with a plain message (re-save in 2.x).
    The camera's minimum zoom went from 10% to 1% so boards that size fit.
 
-PHASE 11 — EXTENSIBILITY: MULTI-FORMAT ITEM TYPES   [PARTIAL: image/video/audio/gif/file/3D done; web embeds open]
+PHASE 11 — EXTENSIBILITY: MULTI-FORMAT ITEM TYPES   [PARTIAL: image/video/audio/gif/file/3D/PDF/YouTube done; web embeds open]
 --------------------------------------------------------------------
 Status (2026-09-25):
 Done:
@@ -468,6 +468,17 @@ Done:
   look-alike clusters merged) turns an image, a GIF/video frame or a 3D
   model (sky filtered out) into a palette. The corner button that toggled
   the theme brings the wheel; the theme stays in Settings.
+- 0.5.0: pictures dragged out of a web browser are downloaded by the
+  server (POST items:fetch, under SSRF rules). Videos keep their own
+  shape (ffprobe's sample aspect ratio and rotation) and their controls
+  come up together as one bar; GIFs get the same bar (play / pause,
+  timeline). YouTube links in a note become youtube items: a
+  youtube-nocookie embed held to an In / Out clip, the thumbnail as the
+  poster. PDFs show their pages (PDF.js, client-side, lazy: a page bar,
+  PageDown / PageUp, Go to Page). Drawing: the draw tool makes stroke
+  items — smoothed, laid out in joints, joined to the nodes they were
+  drawn between and stopped short of them, growing joints when
+  stretched; drawn between two plugins it is a cable.
 Differences from the plan text: the audio mini-player is the native
 <audio> element, not a custom Web Audio transport. (The waveform came
 from ffmpeg until 0.3.2; it is Symphonia now, as the plan said.)
@@ -476,7 +487,8 @@ client renders both poster and live view in one worker, because each item
 has its own camera and shading (a server poster per blob couldn't follow
 them).
 Open:
-- Web embeds (URL paste -> sidecar screenshot poster + sandboxed iframe).
+- Web embeds in general (URL paste -> sidecar screenshot poster +
+  sandboxed iframe); YouTube is done, without a sidecar.
 
 Goal: 3D viewports, video, audio (mp3 mini-player), gifs, web embeds,
 and arbitrary file formats — without touching core engine code per

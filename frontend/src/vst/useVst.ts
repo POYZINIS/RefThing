@@ -528,6 +528,22 @@ export function useVst(deps: VstDeps) {
     return true;
   };
 
+  /**
+   * A line drawn from one plugin to another connects them (the board's
+   * drawn "technical" connection): out of the first into the second, or —
+   * where the sound can only go the other way — out of the second into the
+   * first. False when it can go neither way (no ports for it, or a loop).
+   */
+  const connectDrawn = (a: string, b: string): boolean => {
+    if (!features.vst) return false;
+    const graph = links();
+    const pair = canConnect(graph, a, b) ? [a, b] : canConnect(graph, b, a) ? [b, a] : null;
+    if (!pair) return false;
+    const [from, to] = pair as [string, string];
+    if (graph.find((link) => link.id === from)?.to !== to) setCable(from, to, 'Connect');
+    return true;
+  };
+
   const nameOf = (itemId: string) => {
     const node = latest.current.nodes.get(itemId);
     return node && node.kind !== 'note' ? node.label : 'The plugin';
@@ -896,6 +912,7 @@ export function useVst(deps: VstDeps) {
 
   return {
     portPress,
+    connectDrawn,
     open,
     cameraMoved,
     /** A menu or panel opened or closed: it may lie over a live editor. */

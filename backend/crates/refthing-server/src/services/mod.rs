@@ -8,6 +8,7 @@
 //! take `&SqlitePool` and cannot join one.
 
 pub mod board_service;
+pub mod fetch_service;
 pub mod import_service;
 pub mod ingest_service;
 pub mod item_service;
@@ -19,6 +20,7 @@ pub mod tag_service;
 pub mod views;
 pub mod vst;
 pub mod vst_host;
+pub mod youtube;
 
 use chrono::{DateTime, Utc};
 use refthing_core::models;

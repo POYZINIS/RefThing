@@ -91,6 +91,19 @@ pub async fn run_with_shutdown(
         Ok(queued) => tracing::info!(queued, "audio waveforms queued"),
         Err(error) => tracing::warn!(%error, "waveform queueing skipped"),
     }
+    // Videos sized to their stored frame before rotation and pixel shape were
+    // read: probe again, reshape, redraw — in the background (one ffprobe a
+    // video), so the server is up meanwhile.
+    {
+        let (pools, blob_store, jobs) = (pools.clone(), blob_store.clone(), jobs.clone());
+        tokio::spawn(async move {
+            match jobs::media_poster::refit_videos(&pools, &blob_store, &jobs).await {
+                Ok(0) => {}
+                Ok(reshaped) => tracing::info!(reshaped, "videos reshaped to how they are shown"),
+                Err(error) => tracing::warn!(%error, "video refit skipped"),
+            }
+        });
+    }
 
     let hub = events::BroadcastHub::new();
     let resize_pool = Arc::new(ResizePool::new());

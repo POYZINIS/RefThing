@@ -23,6 +23,19 @@ export type InteractionCallbacks = {
   onGuides?: (guides: Guide[]) => void;
   /** Drag committed on release; positions already reflect the mutation. */
   onNodesChange?: (changes: NodeChange[]) => void;
+  /** The draw tool drew a path (world px): from the node it began on to
+   *  the one it ended on (either may be none); `drawLine`: the bindings'
+   *  draw_line role was held at the end. */
+  onDraw?: (drawn: DrawnPath) => void;
+};
+
+export type DrawnPath = {
+  points: { x: number; y: number }[];
+  /** Screen px per world px as it was drawn. */
+  zoom: number;
+  from: BoardNode | null;
+  to: BoardNode | null;
+  drawLine: boolean;
 };
 
 export type InteractionHost = {
@@ -39,6 +52,11 @@ export type InteractionHost = {
     origin: { x: number; y: number } | null,
     current: { x: number; y: number } | null,
   ): void;
+  /** Show the path being drawn (world px); null clears it. */
+  drawPath(points: readonly { x: number; y: number }[] | null): void;
+  /** Whether `point` is on `node` as the canvas drew it (a drawn line is
+   *  hit on the part of it drawn); null: the node's own test decides. */
+  hits?(node: BoardNode, point: { x: number; y: number }, slop: number): boolean | null;
 };
 
 type DragState = {
@@ -51,6 +69,11 @@ type DragState = {
   originX: number;
   originY: number;
 };
+
+const NO_IDS: ReadonlySet<string> = new Set();
+
+/** How near a drawn line a press counts as on it, screen px. */
+const LINE_SLOP_PX = 6;
 
 const toChange = (node: BoardNode): NodeChange => ({
   id: node.id,
@@ -73,8 +96,12 @@ export class NodeInteractionController {
   private boxOrigin: { x: number; y: number } | null = null;
   private boxCurrent: { x: number; y: number } | null = null;
   private hovered: BoardNode | null = null;
+  /** A path being drawn (world px), and the node it began on. */
+  private path: { points: { x: number; y: number }[]; from: BoardNode | null } | null = null;
   /** §6 RULE 2: the group drilled into — its members move individually. */
   drillGroupId: string | null = null;
+  /** The draw tool is on: presses resolve against the `draw` target. */
+  drawing = false;
 
   constructor(
     private readonly host: InteractionHost,
@@ -86,10 +113,20 @@ export class NodeInteractionController {
     return this.dragging !== null;
   }
 
-  /** What a canvas press means (bindings table), from what it lands on. */
+  /** The nodes the drag in progress moves (none when there is none). */
+  draggedIds(): ReadonlySet<string> {
+    return this.dragging
+      ? new Set(this.moveSet(this.dragging.node).map((node) => node.id))
+      : NO_IDS;
+  }
+
+  /** What a canvas press means (bindings table), from what it lands on —
+   *  while the draw tool is on, the board itself (`draw`). */
   resolve(event: PointerEvent): PressAction | null {
+    const held = heldModifiers(event, isHeld);
+    if (this.drawing) return resolvePress(event.button, held, 'draw');
     const node = this.hitTest(this.host.worldPoint(event.clientX, event.clientY));
-    return resolvePress(event.button, heldModifiers(event, isHeld), node ? 'item' : 'empty');
+    return resolvePress(event.button, held, node ? 'item' : 'empty');
   }
 
   /** Canvas press, already resolved to an action. */
@@ -107,9 +144,22 @@ export class NodeInteractionController {
       return;
     }
     if (action === 'box_select' && !node) this.beginPress(null, point, event);
+    if (action === 'draw') {
+      this.updateHover(null);
+      this.path = { points: [point], from: this.joinable(point) };
+      this.host.drawPath(this.path.points);
+    }
   }
 
   move(event: PointerEvent): void {
+    if (this.path) {
+      // Every sample the pointer gives (a fast stroke's coalesced ones too).
+      const samples = event.getCoalescedEvents?.() ?? [];
+      for (const sample of samples.length > 0 ? samples : [event])
+        this.path.points.push(this.host.worldPoint(sample.clientX, sample.clientY));
+      this.host.drawPath(this.path.points);
+      return;
+    }
     if (this.boxOrigin) {
       this.boxCurrent = { x: event.clientX, y: event.clientY };
       this.host.drawBoxSelect(this.boxOrigin, this.boxCurrent);
@@ -171,7 +221,23 @@ export class NodeInteractionController {
     this.updateHover(this.hitTest(this.host.worldPoint(event.clientX, event.clientY)));
   }
 
-  release(): void {
+  release(event?: PointerEvent): void {
+    if (this.path) {
+      const { points, from } = this.path;
+      this.path = null;
+      this.host.drawPath(null);
+      // A cancelled press (the pointer taken away) draws nothing.
+      if (event?.type === 'pointercancel') return;
+      const end = points.at(-1);
+      this.callbacks.onDraw?.({
+        points,
+        zoom: this.host.zoom(),
+        from,
+        to: end ? this.joinable(end) : null,
+        drawLine: event ? gestureRoles(event, isHeld).drawLine : false,
+      });
+      return;
+    }
     if (this.boxOrigin) {
       this.commitBoxSelect();
     } else if (this.dragging) {
@@ -274,7 +340,25 @@ export class NodeInteractionController {
   private hitTest(point: { x: number; y: number }): BoardNode | null {
     const nodes = this.host.candidates();
     let best: BoardNode | null = null;
+    // A thin line is hit within a few screen px of it.
+    const slop = LINE_SLOP_PX / Math.max(this.host.zoom(), 1e-6);
     for (const node of nodes) {
+      if (best !== null && node.zIndex < best.zIndex) continue;
+      if (this.host.hits?.(node, point, slop) ?? node.containsPoint(point, slop)) best = node;
+    }
+    return best;
+  }
+
+  /** The node a line drawn at `point` joins: the topmost one under it that
+   *  isn't itself a drawn line. */
+  joinableAt(point: { x: number; y: number }): BoardNode | null {
+    return this.joinable(point);
+  }
+
+  private joinable(point: { x: number; y: number }): BoardNode | null {
+    let best: BoardNode | null = null;
+    for (const node of this.host.candidates()) {
+      if (node.kind === 'stroke') continue;
       if ((best === null || node.zIndex >= best.zIndex) && node.containsPoint(point)) best = node;
     }
     return best;

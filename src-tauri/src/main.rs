@@ -285,6 +285,13 @@ fn main() {
                     "opener:allow-open-path",
                     vec![serde_json::json!({ "path": format!("{}/**", opened.display()) })],
                     Vec::new(),
+                )
+                // "Open on YouTube" on a video: its page, in the default
+                // browser — and no other address.
+                .permission_scoped(
+                    "opener:allow-open-url",
+                    vec![serde_json::json!({ "url": "https://www.youtube.com/watch*" })],
+                    Vec::new(),
                 );
             app.add_capability(capability)?;
 
