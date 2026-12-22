@@ -132,7 +132,9 @@ WebSocket (api/ws.ts) is receive-only: other clients' diffs and job events.
   default (resampled, blurred, straightened when it was meant straight),
   simplified — drawn as a curve, down to the joints the curve needs to
   stay within 2 screen px of the path — and laid out as joints no further
-  apart than 128 screen px;
+  apart than 128 px as the whole board shows (its own scale,
+  `state/commands.ts` `boardZoom`: the zoom that fits everything on it,
+  at most 1 — or as drawn, when drawn further out than that);
   it becomes a blob-less `stroke` item whose `metadata.stroke` holds the
   joints (as fractions of its box), its look (width, colour or the theme's
   ink, solid / dashed / dotted, arrowheads), and the nodes its ends were
@@ -163,9 +165,10 @@ WebSocket (api/ws.ts) is receive-only: other clients' diffs and job events.
   - Selected alone, a line shows its joints (`components/StrokeJoints.tsx`):
     drag one to reshape; an end dragged onto a node joins it, off it lets
     go; a double-click removes an inner joint. The handles follow the zoom
-    at half the rate the line does (`jointHandlePx`: 12 px at the zoom the
-    line was drawn at and further out, twice that four times closer in, at
-    most 32 px).
+    at half the rate the line does, against the board's own scale
+    (`jointHandlePx`: 12 px with the whole board in view and further out,
+    twice that four times closer in, at most 32 px) — so on a board of
+    large pictures spread wide they are bigger at any given zoom.
   - Drawn from one plugin to another, the stroke is a cable
     (`useVst.connectDrawn`); the bindings' `draw_line` role (Shift) draws
     the line instead.

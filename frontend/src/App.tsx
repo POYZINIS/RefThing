@@ -14,6 +14,7 @@ import {
   type BatchRequestOp,
   type BlobInfo,
   type BoardFileStatus,
+  type BoardSnapshot,
   blobUrl,
   createSession,
   fetchBindingsOverride,
@@ -39,7 +40,7 @@ import {
   resolveKey,
   resolvePress,
 } from '@/canvas/bindings';
-import { MIN_ZOOM, screenToWorld } from '@/canvas/coordinates';
+import { screenToWorld } from '@/canvas/coordinates';
 import { isHeld } from '@/canvas/heldKeys';
 import type { DrawnPath } from '@/canvas/NodeInteractionController';
 import {
@@ -155,6 +156,7 @@ import {
 import { canUpdate, useUpdates } from '@/shell/updater';
 import { useBoardStore } from '@/state/boardStore';
 import {
+  boardZoom,
   type Camera,
   type Clipboard,
   copySelection,
@@ -163,6 +165,7 @@ import {
   groupOps,
   groupStyleOps,
   lockOps,
+  openingViewport,
   pasteOps,
   restackOps,
   restoreProportionsChanges,
@@ -558,6 +561,16 @@ function BoardApp() {
     () => renderedNotes.filter((note) => filteredNoteIds.has(note.id)),
     [renderedNotes, filteredNoteIds],
   );
+  // Everything on the board, as saved: its own scale (the zoom that shows
+  // all of it, in this window) is what drawn lines measure their joints and
+  // handles against.
+  const extent = useMemo(() => (snapshot ? boardExtent(snapshot) : null), [snapshot]);
+  const extentRef = useRef(extent);
+  extentRef.current = extent;
+  const boardScale = () => {
+    const host = canvasHost.current;
+    return host ? boardZoom(extentRef.current, host.clientWidth, host.clientHeight) : 1;
+  };
 
   // The control scheme is data: apply the user's bindings.toml (if any)
   // over the defaults before any input arrives.
@@ -775,16 +788,7 @@ function BoardApp() {
     if (!canvas || !content || !host) return;
     // The host, not canvas.size(): Pixi may still be initialising.
     const { clientWidth: width, clientHeight: height } = host;
-    const bounds = unionRect([
-      ...content.items.map((item) => ({
-        left: item.x,
-        top: item.y,
-        right: item.x + item.width,
-        bottom: item.y + item.height,
-      })),
-      ...content.notes.map((note) => noteToNode(note).rotatedBounds()),
-    ]);
-    const start = fitViewport(bounds, width, height, 72, [MIN_ZOOM, 1]) ?? {
+    const start = openingViewport(boardExtent(content), width, height) ?? {
       x: width / 2,
       y: height / 2,
       zoom: 1,
@@ -1022,7 +1026,7 @@ function BoardApp() {
       return;
     }
     const style = useDrawTool.getState().style;
-    const { joints, bone } = drawnJoints(drawn.points, drawn.zoom, style.smooth);
+    const { joints, bone } = drawnJoints(drawn.points, drawn.zoom, style.smooth, boardScale());
     const fitted = fitBox(joints, style.width);
     const stroke: Stroke = {
       ...style,
@@ -3322,7 +3326,7 @@ function BoardApp() {
                   key={liveStroke.node.id}
                   joints={liveStroke.joints}
                   shown={liveStroke.shown}
-                  size={jointHandlePx(liveStroke.stroke.bone, camera.zoom)}
+                  size={jointHandlePx(camera.zoom, boardScale())}
                   viewport={camera}
                   toWorld={(client) =>
                     screenToWorld(
@@ -4019,6 +4023,19 @@ const GROUP_COLORS: { name: string; value: string | null }[] = [
 ];
 
 /** A board's saved camera, or null when it was never framed. */
+/** Everything on a board as one rect: its items' boxes and its notes. */
+function boardExtent(content: Pick<BoardSnapshot, 'items' | 'notes'>) {
+  return unionRect([
+    ...content.items.map((item) => ({
+      left: item.x,
+      top: item.y,
+      right: item.x + item.width,
+      bottom: item.y + item.height,
+    })),
+    ...content.notes.map((note) => noteToNode(note).rotatedBounds()),
+  ]);
+}
+
 function savedViewport(value: unknown): ViewportState | null {
   if (typeof value !== 'object' || value === null) return null;
   const { x, y, zoom } = value as Record<string, unknown>;

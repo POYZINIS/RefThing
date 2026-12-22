@@ -116,20 +116,40 @@ test('a curve drawn by hand gets half the joints it once did, and runs where it 
 });
 
 test('joint handles grow as the board is zoomed in, at half the rate the line does', () => {
-  // A line drawn at zoom 1 (its bone 128 world px): 12 px there and further out.
-  assert.equal(jointHandlePx(128, 1), 12);
-  assert.equal(jointHandlePx(128, 0.25), 12);
-  // Four times closer, the line is four times as thick; its handles twice as big.
-  assert.equal(jointHandlePx(128, 4), 24);
-  assert.ok(close(jointHandlePx(128, 2), 12 * Math.SQRT2));
+  // On a board whose whole shows at zoom 0.25: 12 px there and further out.
+  assert.equal(jointHandlePx(0.25, 0.25), 12);
+  assert.equal(jointHandlePx(0.05, 0.25), 12);
+  // Four times closer, a line is four times as thick; its handles twice as big.
+  assert.equal(jointHandlePx(1, 0.25), 24);
+  assert.ok(close(jointHandlePx(0.5, 0.25), 12 * Math.SQRT2));
   // Only so big.
-  assert.equal(jointHandlePx(128, 100), 32);
-  // A line drawn zoomed out (a longer bone) is just as big at its own zoom.
-  assert.equal(jointHandlePx(512, 0.25), 12);
-  assert.equal(jointHandlePx(512, 1), 24);
+  assert.equal(jointHandlePx(25, 0.25), 32);
+  // The same zoom on a smaller board (its scale 1) is not close in at all.
+  assert.equal(jointHandlePx(1, 1), 12);
   // Nothing sensible to go on: the least.
+  assert.equal(jointHandlePx(1, 0), 12);
   assert.equal(jointHandlePx(Number.NaN, 1), 12);
-  assert.equal(jointHandlePx(128, 0), 12);
+});
+
+test("joints are a bone apart as the whole board shows, whatever the zoom they're drawn at", () => {
+  // 1200 px across, straight, drawn at zoom 1.
+  const samples = Array.from({ length: 301 }, (_, i) => ({ x: i * 4, y: 50 }));
+  // A board that shows whole at 1:1: bones of 128 px, as drawn.
+  const small = drawnJoints(samples, 1, true, 1);
+  assert.equal(small.bone, 128);
+  // A board of large pictures spread wide (its scale 0.25): bones four
+  // times as long, a quarter of the joints.
+  const wide = drawnJoints(samples, 1, true, 0.25);
+  assert.equal(wide.bone, 512);
+  assert.ok(
+    wide.joints.length < small.joints.length,
+    `${wide.joints.length} < ${small.joints.length}`,
+  );
+  assert.equal(wide.joints.length, 4);
+  // Drawn further out than the whole board: measured as drawn.
+  assert.equal(drawnJoints(samples, 0.5, true, 1).bone, 256);
+  // No board scale given: as drawn.
+  assert.equal(drawnJoints(samples, 1, true).bone, 128);
 });
 
 test('smoothing evens out a wobble; off, the path is kept as drawn', () => {

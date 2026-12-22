@@ -303,6 +303,27 @@ export function fitViewport(
   return { x: width / 2 - centerX * zoom, y: height / 2 - centerY * zoom, zoom };
 }
 
+/** The camera a board opens at when none was saved: all of it (`bounds`,
+ *  everything on it) in view with a margin, never closer than 1:1. */
+export function openingViewport(
+  bounds: WorldRect | null,
+  width: number,
+  height: number,
+): { x: number; y: number; zoom: number } | null {
+  return fitViewport(bounds, width, height, 72, [MIN_ZOOM, 1]);
+}
+
+/**
+ * A board's own scale: the zoom that shows all of it (`bounds`) in a
+ * `width`×`height` view, as it opens — at most 1, and 1 when it is empty.
+ * A board of large pictures spread wide has a small one. Drawn lines
+ * measure their joints and handles against it rather than against
+ * whatever zoom they happen to be seen at.
+ */
+export function boardZoom(bounds: WorldRect | null, width: number, height: number): number {
+  return openingViewport(bounds, width, height)?.zoom ?? 1;
+}
+
 /**
  * "Restore Proportions": give items their source's aspect ratio back (items
  * ingested before Phase 11 were all placed square). The new rect keeps the

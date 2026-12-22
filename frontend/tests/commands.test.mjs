@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  boardZoom,
   copySelection,
   DUPLICATE_OFFSET,
   duplicateOps,
@@ -152,6 +153,17 @@ test('duplicate: offset copies on top, tags kept, ungrouped, fresh ids', () => {
   const zs = ops.map((op) => (op.item ?? op.note).z_index);
   assert.ok(Math.min(...zs) > 3, 'copies land above everything');
   roundTrip(snapshot, ops);
+});
+
+test("a board's own scale is the zoom that shows all of it, at most 1:1", () => {
+  // Large pictures spread 20,000 px wide, in a 1400 x 900 window (a 72 px margin).
+  const wide = { left: -10000, top: -3000, right: 10000, bottom: 3000 };
+  assert.ok(Math.abs(boardZoom(wide, 1400, 900) - (1400 - 144) / 20000) < 1e-9);
+  // Small enough to show whole at 1:1: its scale is 1, not closer.
+  assert.equal(boardZoom({ left: 0, top: 0, right: 300, bottom: 200 }, 1400, 900), 1);
+  // Empty, or no window yet: 1.
+  assert.equal(boardZoom(null, 1400, 900), 1);
+  assert.equal(boardZoom(wide, 0, 0), 1);
 });
 
 test('fitViewport centers the bounds and clamps zoom', () => {

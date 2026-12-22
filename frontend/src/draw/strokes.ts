@@ -65,26 +65,27 @@ export const DEFAULT_STYLE: StrokeStyle = {
  *  wheel's, when there is one). */
 export const STROKE_COLORS = ['#e5484d', '#f76b15', '#ffc53d', '#30a46c', '#3e63dd', '#8e4ec6'];
 
-/** Joints are laid this far apart at most (screen px, as drawn). */
+/** Joints are laid this far apart at most: screen px, with the whole board
+ *  in view (or as drawn, when drawn further out than that). */
 export const BONE_SCREEN_PX = 128;
 
 /** How far a drawn line's curve may stray from the smoothed path once its
  *  joints are thinned (screen px, as drawn). */
 const THIN_SCREEN_PX = 2;
 
-/** A joint handle's size on screen, px: least as far out as its line was
- *  drawn at, most however close in. */
+/** A joint handle's size on screen, px: least with the whole board in
+ *  view (or further out), most however close in. */
 export const JOINT_HANDLE_PX = { least: 12, most: 32 } as const;
 
 /**
- * How big a selected line's joint handles are at `zoom` (`bone`: the
- * line's rest bone, world px — laid {@link BONE_SCREEN_PX} apart at the
- * zoom it was drawn at). They follow the zoom at half the rate the line
- * does: twice the size four times closer in. Never smaller than at the
- * zoom it was drawn at, and only so big.
+ * How big a selected line's joint handles are at `zoom` on a board whose
+ * own scale is `boardZoom` (the zoom that shows all of it: `boardZoom` in
+ * state/commands.ts). They follow the zoom at half the rate the line does
+ * — twice the size four times closer in than the whole board — never
+ * smaller than with the whole board in view, and only so big.
  */
-export function jointHandlePx(bone: number, zoom: number): number {
-  const closer = (bone * zoom) / BONE_SCREEN_PX;
+export function jointHandlePx(zoom: number, boardZoom: number): number {
+  const closer = zoom / boardZoom;
   const px = JOINT_HANDLE_PX.least * Math.sqrt(closer);
   if (!Number.isFinite(px)) return JOINT_HANDLE_PX.least;
   return Math.min(JOINT_HANDLE_PX.most, Math.max(JOINT_HANDLE_PX.least, px));
@@ -454,17 +455,23 @@ function resample(points: readonly Point[], step: number): Point[] {
 
 /**
  * Joints for a freshly drawn path (world px; `zoom`: screen px per world px
- * as it was drawn). Smoothed: the wobble of a hand evened out, and a path
- * that is nearly straight made straight. Then the fewest joints that keep
- * its shape, and more wherever two would be further apart than a bone.
+ * as it was drawn; `boardZoom`: the board's own scale, the zoom that shows
+ * all of it). Smoothed: the wobble of a hand evened out, and a path that is
+ * nearly straight made straight. Then the fewest joints that keep its
+ * shape, and more wherever two would be further apart than a bone — a
+ * bone measured on the board as a whole, not at whatever zoom it was drawn
+ * at (unless drawn further out than that), so a board of large pictures
+ * spread wide has long bones however close in a line is drawn.
  */
 export function drawnJoints(
   samples: readonly Point[],
   zoom: number,
   smooth: boolean,
+  boardZoom = zoom,
 ): { joints: Point[]; bone: number } {
   const px = 1 / Math.max(zoom, 1e-6);
-  const bone = BONE_SCREEN_PX * px;
+  const scale = Math.min(zoom, Number.isFinite(boardZoom) && boardZoom > 0 ? boardZoom : zoom);
+  const bone = BONE_SCREEN_PX / Math.max(scale, 1e-6);
   const raw = samples.filter(
     (point, index) => index === 0 || dist(point, samples[index - 1] as Point) > 0.5 * px,
   );

@@ -285,17 +285,35 @@ test('a line drawn between two nodes stays joined to them, and is restyled after
   assert.equal(item.metadata.stroke.dash, 'dotted');
   assert.equal(item.metadata.stroke.to ?? null, null, 'let go: a merge patch null drops the key');
 
-  // Its handles grow as the board is zoomed in — but less than the line.
+  // Its handles are measured against the board's own scale (the zoom that
+  // shows all of it: about 1 here) and grow closer in than that, at half
+  // the rate the line does.
   const start = page.getByRole('button', { name: 'Line start' });
   const across = async () => (await start.boundingBox()).width;
-  const drawnAt = await across();
-  await page.mouse.move(700, 450);
-  for (let notch = 0; notch < 4; notch += 1) await page.mouse.wheel(0, -100);
+  const zoomIn = async (notches) => {
+    await page.mouse.move(700, 450);
+    for (let notch = 0; notch < notches; notch += 1) await page.mouse.wheel(0, -100);
+    await settle(page);
+  };
+  // Further out than the whole board: the least (an end is 7/6 of 12 px).
+  const least = await across();
+  assert.ok(least >= 13 && least <= 15, `${least} px further out than the board`);
+  // Four notches in (zoom about 1): the whole board's own zoom — still the least.
+  await zoomIn(4);
+  const atBoard = await across();
+  assert.ok(atBoard >= 13 && atBoard <= 15.5, `${atBoard} px at the board's zoom`);
+  // Four more (2.44x as close): the handle about 1.56x, not 2.44x.
+  await zoomIn(4);
+  const closer = (await across()) / atBoard;
+  assert.ok(closer > 1.4 && closer < 1.75, `grown ${closer.toFixed(2)}x, not 2.44x`);
+  // The same zoom on a board spread wider (something 2000 px away): it is
+  // further in, against the whole of that board, so its handles are bigger.
+  const narrow = await across();
+  const far = await addPlugin(context.request, seeded.boardId, { name: 'Far', x: 2000, y: 0 });
+  await page.waitForFunction((id) => window.__refthing.nodes.some((n) => n.id === id), far);
   await settle(page);
-  const closer = (await across()) / drawnAt;
-  assert.ok(drawnAt >= 13 && drawnAt <= 15, `${drawnAt} px as drawn`);
-  // Four notches in is 1.25^4 (2.44x) as close: the handle about 1.56x.
-  assert.ok(closer > 1.4 && closer < 1.7, `grown ${closer.toFixed(2)}x, not 2.44x`);
+  const wider = (await across()) / narrow;
+  assert.ok(wider > 1.25 && wider < 1.6, `bigger on a wider board (${wider.toFixed(2)}x)`);
 });
 
 test('between two plugins a stroke is a cable; Shift draws the line instead', async () => {
