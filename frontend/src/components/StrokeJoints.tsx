@@ -1,17 +1,20 @@
-import { useRef, useState } from 'react';
+import { type CSSProperties, useRef, useState } from 'react';
 import type { ViewportState } from '@/canvas/BoardCanvas';
-import type { Point } from '@/draw/strokes';
+import { JOINT_HANDLE_PX, type Point } from '@/draw/strokes';
 
 /**
  * A selected line's joints, as handles: drag one to bend the line there;
  * drag an end onto a node to join it to that node (or off one to let go).
  * Double-click a joint between the ends to take it out. The canvas shows the
  * line following the handle while it is dragged (`onPreview`); the change is
- * one step when it's let go (`onCommit`).
+ * one step when it's let go (`onCommit`). The handles are `size` px across
+ * (the ends a little more): they grow as the board is zoomed in, but less
+ * than the line does (`jointHandlePx`).
  */
 export function StrokeJoints({
   joints,
   shown,
+  size = JOINT_HANDLE_PX.least,
   viewport,
   toWorld,
   onPreview,
@@ -24,6 +27,8 @@ export function StrokeJoints({
    *  stopped short of its node shows where the line is drawn to; null, a
    *  joint on the part not drawn, has none. */
   shown?: readonly (Point | null)[];
+  /** A joint handle's size on screen, px. */
+  size?: number;
   viewport: ViewportState;
   toWorld: (client: { x: number; y: number }) => Point;
   onPreview: (joints: Point[] | null) => void;
@@ -35,7 +40,11 @@ export function StrokeJoints({
   const [dragging, setDragging] = useState<number | null>(null);
   const moved = useRef<Point[] | null>(null);
   return (
-    <div className="stroke-joints" data-dragging={dragging !== null}>
+    <div
+      className="stroke-joints"
+      data-dragging={dragging !== null}
+      style={{ '--joint': `${size}px` } as CSSProperties}
+    >
       {joints.map((joint, index) => {
         const end = index === 0 || index === joints.length - 1;
         // While one is dragged every handle stays put on the screen.

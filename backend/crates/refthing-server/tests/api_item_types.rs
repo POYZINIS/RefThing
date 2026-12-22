@@ -724,3 +724,81 @@ async fn videos_are_the_shape_they_are_shown_at() {
         0
     );
 }
+
+/// A portrait phone clip placed sideways by an older install — its box the
+/// stored landscape frame, while its poster had already recorded the file
+/// upright, so the refit saw nothing to change — is set upright at startup,
+/// round its centre, the long edge kept. A square clip, a box turned a
+/// quarter round by hand and a box resized on purpose are left alone.
+#[tokio::test]
+async fn sideways_videos_are_set_upright_at_startup() {
+    use refthing_server::jobs::media_poster::upright_videos;
+    let app = spawn_app().await;
+    let board = boards::create(&app.state.pools.write, "b")
+        .await
+        .expect("board")
+        .id;
+    let pools = &app.state.pools;
+    let portrait = "a".repeat(64);
+    let square = "b".repeat(64);
+    for (hash, width, height) in [(&portrait, 1080, 1920), (&square, 720, 720)] {
+        sqlx::query(
+            "INSERT INTO blobs (hash, original_filename, mime_type, byte_size, width, height) \
+             VALUES (?, 'IMG_0353.MOV', 'video/quicktime', 1, ?, ?)",
+        )
+        .bind(hash)
+        .bind(width)
+        .bind(height)
+        .execute(&pools.write)
+        .await
+        .expect("blob");
+    }
+    let (write, read) = (&pools.write, &pools.read);
+    let place = |hash: String, width: f64, height: f64, rotation: f64| async move {
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO items (id, board_id, type, blob_id, x, y, width, height, rotation) \
+             VALUES (?, ?, 'video', ?, 0, 0, ?, ?, ?)",
+        )
+        .bind(id)
+        .bind(board)
+        .bind(hash)
+        .bind(width)
+        .bind(height)
+        .bind(rotation)
+        .execute(write)
+        .await
+        .expect("item");
+        id
+    };
+    let sideways = place(portrait.clone(), 4742.0, 2668.0, 0.0).await;
+    let by_hand = place(portrait.clone(), 4742.0, 2668.0, 90.0).await;
+    let resized = place(portrait.clone(), 500.0, 500.0, 0.0).await;
+    let square_box = place(square.clone(), 720.0, 720.0, 0.0).await;
+
+    assert_eq!(upright_videos(pools).await.expect("upright"), 1);
+    let boxed = |id: Uuid| async move {
+        sqlx::query_as::<_, (f64, f64, f64, f64)>(
+            "SELECT x, y, width, height FROM items WHERE id = ?",
+        )
+        .bind(id)
+        .fetch_one(read)
+        .await
+        .expect("box")
+    };
+    let (x, y, width, height) = boxed(sideways).await;
+    let close = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    assert!(
+        close(width, 4742.0 * 1080.0 / 1920.0) && close(height, 4742.0),
+        "{width} x {height}"
+    );
+    assert!(
+        close(x + width / 2.0, 2371.0) && close(y + height / 2.0, 1334.0),
+        "centre kept"
+    );
+    assert_eq!(boxed(by_hand).await, (0.0, 0.0, 4742.0, 2668.0));
+    assert_eq!(boxed(resized).await, (0.0, 0.0, 500.0, 500.0));
+    assert_eq!(boxed(square_box).await, (0.0, 0.0, 720.0, 720.0));
+    // Nothing left to do on the next start.
+    assert_eq!(upright_videos(pools).await.expect("upright"), 0);
+}

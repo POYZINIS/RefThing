@@ -12,6 +12,7 @@ import {
   endGap,
   fitBox,
   grow,
+  jointHandlePx,
   jointHandles,
   loosened,
   pointInBox,
@@ -77,15 +78,58 @@ test('a hand-drawn, nearly straight line comes out straight, a bone apart at mos
     y: 100 + Math.sin(i * 0.9) * 3,
   }));
   const { joints, bone } = drawnJoints(samples, 1, true);
-  assert.equal(bone, 64);
+  assert.equal(bone, 128);
   assert.ok(near(joints[0], samples[0]) && near(joints.at(-1), samples.at(-1)), 'ends kept');
   for (const joint of joints)
     assert.ok(Math.abs(joint.y - (100 + (joint.x / 300) * (samples.at(-1).y - 100))) < 1e-6);
   for (let i = 1; i < joints.length; i += 1)
     assert.ok(span(joints[i - 1], joints[i]) <= bone + 1e-6, 'joints a bone apart at most');
-  assert.ok(joints.length >= 5, `${joints.length} joints`);
+  assert.ok(joints.length >= 3, `${joints.length} joints`);
   // Drawn zoomed out, a bone is longer in the world (the same on screen).
-  assert.equal(drawnJoints(samples, 0.5, true).bone, 128);
+  assert.equal(drawnJoints(samples, 0.5, true).bone, 256);
+});
+
+test('a curve drawn by hand gets half the joints it once did, and runs where it was drawn', () => {
+  // An S-curve 600 px across with a fine wobble (25 joints before).
+  const ideal = (t) => ({ x: t * 600, y: 200 + Math.sin(t * Math.PI * 2) * 120 });
+  const samples = Array.from({ length: 301 }, (_, i) => {
+    const point = ideal(i / 300);
+    return { x: point.x + Math.sin(i * 1.7) * 0.8, y: point.y + Math.cos(i * 2.3) * 0.8 };
+  });
+  for (const zoom of [1, 2]) {
+    // The same on screen at any zoom.
+    const { joints } = drawnJoints(
+      samples.map((point) => ({ x: point.x / zoom, y: point.y / zoom })),
+      zoom,
+      true,
+    );
+    assert.ok(joints.length <= 14, `${joints.length} joints at zoom ${zoom}`);
+    const curve = strokePath(joints, true, 4);
+    for (let i = 0; i <= 300; i += 1) {
+      const point = ideal(i / 300);
+      const off = distanceToPath({ x: point.x / zoom, y: point.y / zoom }, curve) * zoom;
+      assert.ok(off <= 2.5, `${off.toFixed(2)} px off the curve drawn`);
+    }
+    for (let i = 1; i < joints.length; i += 1)
+      assert.ok(span(joints[i - 1], joints[i]) * zoom <= 128 + 1e-6, 'a bone apart at most');
+  }
+});
+
+test('joint handles grow as the board is zoomed in, at half the rate the line does', () => {
+  // A line drawn at zoom 1 (its bone 128 world px): 12 px there and further out.
+  assert.equal(jointHandlePx(128, 1), 12);
+  assert.equal(jointHandlePx(128, 0.25), 12);
+  // Four times closer, the line is four times as thick; its handles twice as big.
+  assert.equal(jointHandlePx(128, 4), 24);
+  assert.ok(close(jointHandlePx(128, 2), 12 * Math.SQRT2));
+  // Only so big.
+  assert.equal(jointHandlePx(128, 100), 32);
+  // A line drawn zoomed out (a longer bone) is just as big at its own zoom.
+  assert.equal(jointHandlePx(512, 0.25), 12);
+  assert.equal(jointHandlePx(512, 1), 24);
+  // Nothing sensible to go on: the least.
+  assert.equal(jointHandlePx(Number.NaN, 1), 12);
+  assert.equal(jointHandlePx(128, 0), 12);
 });
 
 test('smoothing evens out a wobble; off, the path is kept as drawn', () => {

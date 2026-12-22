@@ -83,8 +83,11 @@ WebSocket (api/ws.ts) is receive-only: other clients' diffs and job events.
   time. Videos keep their own shape: the server sizes the item to the
   picture as shown (ffprobe's sample aspect ratio and rotation,
   `item_types.rs` `display_size`; older videos are refitted once at
-  startup, `jobs/media_poster.rs` `refit_videos`), and the sprite fits its
-  texture inside the box (contain) rather than stretching it. A lone
+  startup, `jobs/media_poster.rs` `refit_videos`, and a portrait clip
+  whose box was left sideways — its poster had already recorded it
+  upright — is set upright before any board is served, `upright_videos`),
+  and the sprite fits its texture inside the box (contain) rather than
+  stretching it. A lone
   selected GIF gets the same bar (`components/GifPlayer.tsx`): play /
   pause and a scrub bar over the clock `GifTextureSource` keeps per item.
   See `docs/onboarding-new-item-type.md`.
@@ -127,7 +130,9 @@ WebSocket (api/ws.ts) is receive-only: other clients' diffs and job events.
   `components/DrawToolbar.tsx`) turns the board's left press into a pen
   (`NodeInteractionController` target `draw`). A drawn path is smoothed by
   default (resampled, blurred, straightened when it was meant straight),
-  simplified, and laid out as joints no further apart than 64 screen px;
+  simplified — drawn as a curve, down to the joints the curve needs to
+  stay within 2 screen px of the path — and laid out as joints no further
+  apart than 128 screen px;
   it becomes a blob-less `stroke` item whose `metadata.stroke` holds the
   joints (as fractions of its box), its look (width, colour or the theme's
   ink, solid / dashed / dotted, arrowheads), and the nodes its ends were
@@ -157,7 +162,10 @@ WebSocket (api/ws.ts) is receive-only: other clients' diffs and job events.
     moving with it keep them.
   - Selected alone, a line shows its joints (`components/StrokeJoints.tsx`):
     drag one to reshape; an end dragged onto a node joins it, off it lets
-    go; a double-click removes an inner joint.
+    go; a double-click removes an inner joint. The handles follow the zoom
+    at half the rate the line does (`jointHandlePx`: 12 px at the zoom the
+    line was drawn at and further out, twice that four times closer in, at
+    most 32 px).
   - Drawn from one plugin to another, the stroke is a cable
     (`useVst.connectDrawn`); the bindings' `draw_line` role (Shift) draws
     the line instead.

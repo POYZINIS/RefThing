@@ -106,9 +106,10 @@ test('a line drawn between two nodes stays joined to them, and is restyled after
   const a = seeded.ids['a.png'];
   const b = seeded.ids['b.png'];
 
-  // Room to stretch the line later: the camera a little way out.
+  // Room to stretch the line later (past twice its bones' length — they
+  // are laid 128 screen px apart as it's drawn): the camera a way out.
   await page.mouse.move(700, 450);
-  for (let notch = 0; notch < 3; notch += 1) await page.mouse.wheel(0, 100);
+  for (let notch = 0; notch < 4; notch += 1) await page.mouse.wheel(0, 100);
   await page.waitForTimeout(500);
 
   // P turns the tool on: its options come up.
@@ -169,7 +170,7 @@ test('a line drawn between two nodes stays joined to them, and is restyled after
 
   // Moving B takes the line's end with it: the move and the line, one step.
   const moveFrom = await worldToClient(page, { x: 330, y: 50 });
-  const moveTo = await worldToClient(page, { x: 330 + 700, y: 50 + 120 });
+  const moveTo = await worldToClient(page, { x: 330 + 1000, y: 50 + 120 });
   assert.ok(moveTo.x < 1390 && moveTo.y < 890, `room to move (${JSON.stringify(moveTo)})`);
   const depth = (await state(page)).undoDepth;
   await drag(page, {
@@ -180,7 +181,7 @@ test('a line drawn between two nodes stays joined to them, and is restyled after
     })),
   });
   const moved = await node(page, b);
-  assert.ok(Math.abs(moved.x - 900) < 2, `B moved (${moved.x})`);
+  assert.ok(Math.abs(moved.x - 1200) < 2, `B moved (${moved.x})`);
   const followed = await node(page, line.id);
   const end = worldJoints(followed).at(-1);
   const anchor = followed.stroke.to;
@@ -283,6 +284,18 @@ test('a line drawn between two nodes stays joined to them, and is restyled after
   assert.equal(item.metadata.stroke.end, 'arrow');
   assert.equal(item.metadata.stroke.dash, 'dotted');
   assert.equal(item.metadata.stroke.to ?? null, null, 'let go: a merge patch null drops the key');
+
+  // Its handles grow as the board is zoomed in — but less than the line.
+  const start = page.getByRole('button', { name: 'Line start' });
+  const across = async () => (await start.boundingBox()).width;
+  const drawnAt = await across();
+  await page.mouse.move(700, 450);
+  for (let notch = 0; notch < 4; notch += 1) await page.mouse.wheel(0, -100);
+  await settle(page);
+  const closer = (await across()) / drawnAt;
+  assert.ok(drawnAt >= 13 && drawnAt <= 15, `${drawnAt} px as drawn`);
+  // Four notches in is 1.25^4 (2.44x) as close: the handle about 1.56x.
+  assert.ok(closer > 1.4 && closer < 1.7, `grown ${closer.toFixed(2)}x, not 2.44x`);
 });
 
 test('between two plugins a stroke is a cable; Shift draws the line instead', async () => {

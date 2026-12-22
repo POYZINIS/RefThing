@@ -66,7 +66,29 @@ export const DEFAULT_STYLE: StrokeStyle = {
 export const STROKE_COLORS = ['#e5484d', '#f76b15', '#ffc53d', '#30a46c', '#3e63dd', '#8e4ec6'];
 
 /** Joints are laid this far apart at most (screen px, as drawn). */
-export const BONE_SCREEN_PX = 64;
+export const BONE_SCREEN_PX = 128;
+
+/** How far a drawn line's curve may stray from the smoothed path once its
+ *  joints are thinned (screen px, as drawn). */
+const THIN_SCREEN_PX = 2;
+
+/** A joint handle's size on screen, px: least as far out as its line was
+ *  drawn at, most however close in. */
+export const JOINT_HANDLE_PX = { least: 12, most: 32 } as const;
+
+/**
+ * How big a selected line's joint handles are at `zoom` (`bone`: the
+ * line's rest bone, world px — laid {@link BONE_SCREEN_PX} apart at the
+ * zoom it was drawn at). They follow the zoom at half the rate the line
+ * does: twice the size four times closer in. Never smaller than at the
+ * zoom it was drawn at, and only so big.
+ */
+export function jointHandlePx(bone: number, zoom: number): number {
+  const closer = (bone * zoom) / BONE_SCREEN_PX;
+  const px = JOINT_HANDLE_PX.least * Math.sqrt(closer);
+  if (!Number.isFinite(px)) return JOINT_HANDLE_PX.least;
+  return Math.min(JOINT_HANDLE_PX.most, Math.max(JOINT_HANDLE_PX.least, px));
+}
 
 const isPoint = (value: unknown): value is Point =>
   !!value &&
@@ -297,7 +319,12 @@ export function grow(joints: readonly Point[], bone: number, smooth: boolean, pa
 
 /** Ramer–Douglas–Peucker: the fewest points within `tolerance` of the path. */
 export function simplify(points: readonly Point[], tolerance: number): Point[] {
-  if (points.length < 3) return points.map((point) => ({ ...point }));
+  return simplified(points, tolerance).map((index) => ({ ...(points[index] as Point) }));
+}
+
+/** {@link simplify}, as the indices of the points it keeps. */
+function simplified(points: readonly Point[], tolerance: number): number[] {
+  if (points.length < 3) return points.map((_, index) => index);
   const keep = new Uint8Array(points.length);
   keep[0] = 1;
   keep[points.length - 1] = 1;
@@ -322,7 +349,67 @@ export function simplify(points: readonly Point[], tolerance: number): Point[] {
       stack.push([from, worstAt], [worstAt, to]);
     }
   }
-  return points.filter((_, index) => keep[index]).map((point) => ({ ...point }));
+  return points.flatMap((_, index) => (keep[index] ? [index] : []));
+}
+
+/**
+ * Fewer joints for a smoothed path, as a curve is drawn through them:
+ * `kept` (indices into `path`, its ends among them) less every joint the
+ * curve can do without — the one whose loss bends it least first — while
+ * the curve through the rest stays within `tolerance` of the path and no
+ * bone grows longer than `bone`. Joints a straight cut (RDP) needs on a
+ * bend, a curve mostly doesn't.
+ */
+function thinned(
+  path: readonly Point[],
+  kept: readonly number[],
+  tolerance: number,
+  bone: number,
+): number[] {
+  const at = [...kept];
+  // How far the curve strays from the path near joint j once j is taken out
+  // (a curve's bone depends on the joints either side of it, so only the
+  // bones from j-2 to j+2 change). Infinity: it has to stay.
+  const loss = (j: number): number => {
+    if (j <= 0 || j >= at.length - 1) return Number.POSITIVE_INFINITY;
+    if (dist(path[at[j - 1] as number] as Point, path[at[j + 1] as number] as Point) > bone)
+      return Number.POSITIVE_INFINITY;
+    const low = Math.max(0, j - 3);
+    const high = Math.min(at.length - 1, j + 3);
+    const joints = [...at.slice(low, j), ...at.slice(j + 1, high + 1)].map(
+      (index) => path[index] as Point,
+    );
+    // The changed bones, by their place in `joints` (j is gone from it).
+    const first = Math.max(0, j - 2) - low;
+    const last = Math.min(at.length - 1, j + 2) - low - 1;
+    const curve: Point[] = [];
+    for (let index = first; index < last; index += 1)
+      for (let step = index === first ? 0 : 1; step <= 16; step += 1)
+        curve.push(onBone(joints, index, step / 16, true));
+    let worst = 0;
+    const from = at[Math.max(0, j - 2)] as number;
+    const to = at[Math.min(at.length - 1, j + 2)] as number;
+    for (let index = from; index <= to; index += 1) {
+      worst = Math.max(worst, distanceToPath(path[index] as Point, curve));
+      if (worst > tolerance) break;
+    }
+    return worst;
+  };
+  const losses = at.map((_, j) => loss(j));
+  for (;;) {
+    let best = -1;
+    for (let j = 1; j < at.length - 1; j += 1)
+      if (
+        (losses[j] as number) <= tolerance &&
+        (best < 0 || (losses[j] as number) < (losses[best] as number))
+      )
+        best = j;
+    if (best < 0) return at;
+    at.splice(best, 1);
+    losses.splice(best, 1);
+    for (let j = Math.max(1, best - 3); j <= Math.min(at.length - 2, best + 2); j += 1)
+      losses[j] = loss(j);
+  }
 }
 
 export function distanceToSegment(point: Point, a: Point, b: Point): number {
@@ -407,9 +494,19 @@ export function drawnJoints(
     const off = Math.max(...path.map((point) => distanceToSegment(point, first, last)));
     if (span > 8 * px && off <= Math.max(4 * px, span * 0.035)) path = [first, last];
   }
-  const kept = simplify(path, (smooth ? 1.2 : 0.6) * px);
+  let kept = simplified(path, 1.2 * px);
+  // Drawn as a curve, it needs fewer of them.
+  if (smooth) kept = thinned(path, kept, THIN_SCREEN_PX * px, bone);
   // Joints a bone apart at most.
-  return { joints: grow(kept, bone, smooth, 1), bone };
+  return {
+    joints: grow(
+      kept.map((index) => ({ ...(path[index] as Point) })),
+      bone,
+      smooth,
+      1,
+    ),
+    bone,
+  };
 }
 
 // --------------------------------------------------------------- drawing

@@ -111,6 +111,7 @@ import {
   drawnJoints,
   fitBox,
   grow,
+  jointHandlePx,
   jointHandles,
   loosened,
   pointInBox,
@@ -3321,6 +3322,7 @@ function BoardApp() {
                   key={liveStroke.node.id}
                   joints={liveStroke.joints}
                   shown={liveStroke.shown}
+                  size={jointHandlePx(liveStroke.stroke.bone, camera.zoom)}
                   viewport={camera}
                   toWorld={(client) =>
                     screenToWorld(

@@ -356,6 +356,74 @@ pub async fn refit_videos(
     Ok(reshaped)
 }
 
+/// Video items whose box is their picture's shape turned a quarter round,
+/// set upright. A clip shown rotated (a phone's portrait video is stored as
+/// a landscape frame) was placed at its stored frame before 0.5.0 read the
+/// rotation; its poster, which ffmpeg draws upright, had already recorded
+/// the file the right way round, so [`refit_videos`] — which reshapes a box
+/// when the recorded size changes — saw nothing to change. The blob's
+/// recorded size is how the picture is shown; a box of the inverse shape is
+/// that mistake (a square picture has no wrong way round, and a box the user
+/// turned a quarter round already shows it upright). Database only, so it
+/// runs at startup before the boards are served. Returns how many it set.
+///
+/// # Errors
+/// Database failures.
+pub async fn upright_videos(pools: &Pools) -> Result<u64, sqlx::Error> {
+    type Placed = (Uuid, f64, f64, f64, f64, f64, i64, i64);
+    let placed: Vec<Placed> = sqlx::query_as(
+        "SELECT i.id, i.x, i.y, i.width, i.height, i.rotation, b.width, b.height \
+         FROM items i JOIN blobs b ON b.hash = i.blob_id \
+         WHERE i.type = 'video' AND i.width > 0 AND i.height > 0 \
+           AND b.width > 0 AND b.height > 0",
+    )
+    .fetch_all(&pools.read)
+    .await?;
+    let mut upright = 0;
+    let mut tx = pools.write.begin().await?;
+    for (id, x, y, width, height, rotation, picture_width, picture_height) in placed {
+        #[allow(clippy::cast_precision_loss)]
+        let aspect = picture_width as f64 / picture_height as f64;
+        let Some((fit_width, fit_height)) = turned_upright(width, height, rotation, aspect) else {
+            continue;
+        };
+        sqlx::query("UPDATE items SET x = ?, y = ?, width = ?, height = ? WHERE id = ?")
+            .bind(x + (width - fit_width) / 2.0)
+            .bind(y + (height - fit_height) / 2.0)
+            .bind(fit_width)
+            .bind(fit_height)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+        upright += 1;
+    }
+    tx.commit().await?;
+    Ok(upright)
+}
+
+/// The box a video's `width` × `height` box should be when it is its
+/// picture's shape (`aspect`, width / height) turned a quarter round — the
+/// longest edge kept — or None when it isn't that mistake.
+#[must_use]
+pub fn turned_upright(width: f64, height: f64, rotation: f64, aspect: f64) -> Option<(f64, f64)> {
+    if width <= 0.0 || height <= 0.0 || !aspect.is_finite() || aspect <= 0.0 {
+        return None;
+    }
+    // A square picture has no wrong way round.
+    if (aspect - 1.0).abs() < 0.02 {
+        return None;
+    }
+    // Turned a quarter round by the user: it shows upright already.
+    if (rotation.rem_euclid(180.0) - 90.0).abs() < 1.0 {
+        return None;
+    }
+    // The box's shape is the picture's, turned: width / height ≈ 1 / aspect.
+    if ((width / height) * aspect - 1.0).abs() > 0.01 {
+        return None;
+    }
+    Some(refit(width, height, aspect))
+}
+
 /// A box of `width` × `height` at `aspect` (width / height) instead, its
 /// longest edge kept.
 #[must_use]

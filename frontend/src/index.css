@@ -2979,13 +2979,16 @@ body.orbiting-view * {
   pointer-events: none;
 }
 
+/* --joint: a handle's size, set from the zoom (it grows as the board is
+   zoomed in, less than the line does); the ends are a little bigger. */
 .stroke-joint {
+  --size: var(--joint, 12px);
   position: absolute;
-  width: 10px;
-  height: 10px;
-  margin: -5px 0 0 -5px;
+  width: var(--size);
+  height: var(--size);
+  margin: calc(var(--size) / -2) 0 0 calc(var(--size) / -2);
   padding: 0;
-  border: 1.5px solid var(--color-accent);
+  border: calc(var(--size) / 8) solid var(--color-accent);
   border-radius: 50%;
   background: var(--panel-solid);
   box-shadow: 0 1px 3px rgb(0 0 0 / 25%);
@@ -2996,9 +2999,7 @@ body.orbiting-view * {
 }
 
 .stroke-joint.end {
-  width: 12px;
-  height: 12px;
-  margin: -6px 0 0 -6px;
+  --size: calc(var(--joint, 12px) * 7 / 6);
   background: var(--color-accent);
 }
 

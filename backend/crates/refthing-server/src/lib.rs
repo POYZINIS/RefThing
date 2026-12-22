@@ -91,6 +91,14 @@ pub async fn run_with_shutdown(
         Ok(queued) => tracing::info!(queued, "audio waveforms queued"),
         Err(error) => tracing::warn!(%error, "waveform queueing skipped"),
     }
+    // Portrait (rotated) videos placed sideways before 0.5.0, whose posters
+    // had already recorded them upright: set upright before any board is
+    // served (database only).
+    match jobs::media_poster::upright_videos(&pools).await {
+        Ok(0) => {}
+        Ok(upright) => tracing::info!(upright, "sideways videos set upright"),
+        Err(error) => tracing::warn!(%error, "upright videos skipped"),
+    }
     // Videos sized to their stored frame before rotation and pixel shape were
     // read: probe again, reshape, redraw — in the background (one ffprobe a
     // video), so the server is up meanwhile.
