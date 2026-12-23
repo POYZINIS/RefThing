@@ -149,6 +149,16 @@ test('a line drawn between two nodes stays joined to them, and is restyled after
     `painted (${ink} on ${board})`,
   );
 
+  // Its thickness is in screen px: medium, with the whole board in view, 1.
+  for (const [off, painted] of [
+    [0, true],
+    [4, false],
+  ]) {
+    const at = await pixel(page, { x: middle.x, y: middle.y + off });
+    const drawnOn = at.reduce((sum, c, index) => sum + Math.abs(c - board[index]), 0) > 60;
+    assert.equal(drawnOn, painted, `${off} px off its middle (${at})`);
+  }
+
   // It stops short of the nodes: along it, inside A and B, is A and B.
   for (const [x, color] of [
     [-240, [200, 60, 60]],
@@ -201,10 +211,12 @@ test('a line drawn between two nodes stays joined to them, and is restyled after
   assert.equal((await node(page, b)).x, 200);
   assert.deepEqual((await node(page, line.id)).stroke.points, line.stroke.points, 'the line too');
 
+  // On the line, clear of its handles (its first is drawn at A's edge).
+  const grip = { x: drawn[1].x - 80, y: drawn[1].y };
   // Its look, chosen after: the right-click menu.
   const between = await worldToClient(page, {
-    x: (drawn[1].x + drawn[2].x) / 2,
-    y: (drawn[1].y + drawn[2].y) / 2,
+    x: grip.x,
+    y: grip.y,
   });
   await page.mouse.click(between.x, between.y, { button: 'right' });
   await page.getByRole('menuitemradio', { name: 'Arrow', exact: true }).click();
@@ -224,8 +236,8 @@ test('a line drawn between two nodes stays joined to them, and is restyled after
   // them (one step, undone like any)...
   const dragLine = async (dy) => {
     const to = await worldToClient(page, {
-      x: (drawn[1].x + drawn[2].x) / 2,
-      y: (drawn[1].y + drawn[2].y) / 2 + dy,
+      x: grip.x,
+      y: grip.y + dy,
     });
     await drag(page, {
       from: between,
@@ -289,10 +301,29 @@ test('a line drawn between two nodes stays joined to them, and is restyled after
   // shows all of it: about 1 here) and grow closer in than that, at half
   // the rate the line does.
   const start = page.getByRole('button', { name: 'Line start' });
-  const across = async () => (await start.boundingBox()).width;
+  // Its size as laid out (a hovered handle is scaled up on top of that).
+  const across = () =>
+    start.evaluate((handle) => Number.parseFloat(getComputedStyle(handle).width));
   const zoomIn = async (notches) => {
     await page.mouse.move(700, 450);
     for (let notch = 0; notch < notches; notch += 1) await page.mouse.wheel(0, -100);
+    // The wheel sets where the camera is going; wait until it is there.
+    await page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          let last = Number.NaN;
+          let still = 0;
+          const started = performance.now();
+          const frame = () => {
+            const { zoom } = window.__refthing.viewport;
+            still = zoom === last ? still + 1 : 0;
+            last = zoom;
+            if (still >= 5 || performance.now() - started > 3000) resolve();
+            else requestAnimationFrame(frame);
+          };
+          requestAnimationFrame(frame);
+        }),
+    );
     await settle(page);
   };
   // Further out than the whole board: the least (an end is 7/6 of 12 px).
@@ -346,4 +377,73 @@ test('between two plugins a stroke is a cable; Shift draws the line instead', as
   assert.equal(line.stroke.from?.id, echo);
   assert.equal(line.stroke.to?.id, verb);
   assert.equal((await node(page, echo)).vst.to, null, 'no cable');
+});
+
+test('a right click puts the pen away; turned off in settings, it opens the menu', async () => {
+  const { page, context } = session;
+  const seeded = await seedBoard(context.request, {
+    images: [{ name: 'a.png', x: -60, y: -60, width: 120, height: 120 }],
+  });
+  await openBoard(page, seeded);
+  const toolbar = page.getByRole('toolbar', { name: 'Draw' });
+  const menu = page.getByRole('menu').first();
+  const spot = { x: 1100, y: 650 };
+  const rightClick = () => page.mouse.click(spot.x, spot.y, { button: 'right' });
+
+  await page.keyboard.press('p');
+  await toolbar.waitFor();
+  await rightClick();
+  await toolbar.waitFor({ state: 'detached' });
+  assert.equal(await menu.count(), 0, 'no menu with it');
+  await rightClick();
+  await menu.waitFor();
+  await page.keyboard.press('Escape');
+
+  const toggle = async (on) => {
+    await page.getByRole('button', { name: 'Settings' }).click();
+    await page.getByRole('switch', { name: 'Right-click stops drawing' }).setChecked(on);
+    await page.getByRole('button', { name: 'Close settings' }).click();
+  };
+  await toggle(false);
+  await page.keyboard.press('p');
+  await toolbar.waitFor();
+  await rightClick();
+  await menu.waitFor();
+  assert.equal(await toolbar.count(), 1, 'still drawing');
+  await page.keyboard.press('Escape');
+  await toggle(true);
+});
+
+test('an item under a line takes the pointer from it, the line selected or not', async () => {
+  const { page, context } = session;
+  const seeded = await seedBoard(context.request, {
+    images: [
+      { name: 'a.png', x: -460, y: -80, width: 160, height: 160 },
+      { name: 'mid.png', x: -80, y: -120, width: 160, height: 160 },
+      { name: 'b.png', x: 300, y: -80, width: 160, height: 160 },
+    ],
+  });
+  await openBoard(page, seeded);
+  const mid = seeded.ids['mid.png'];
+  await page.keyboard.press('p');
+  await page.getByRole('toolbar', { name: 'Draw' }).waitFor();
+  await draw(
+    page,
+    await nodeCenter(page, seeded.ids['a.png']),
+    await nodeCenter(page, seeded.ids['b.png']),
+  );
+  await page.keyboard.press('Escape');
+  const [line] = await strokes(page);
+  assert.ok(line.zIndex > (await node(page, mid)).zIndex, 'the line is in front');
+  const over = await worldToClient(page, { x: 30, y: 0 });
+  const bare = await worldToClient(page, { x: -200, y: 0 });
+
+  await page.mouse.click(over.x, over.y);
+  assert.deepEqual((await state(page)).selection, [mid], 'the item, not the line over it');
+  // In the open, the line is picked up — and its box covers no item.
+  await page.mouse.click(bare.x, bare.y);
+  assert.deepEqual((await state(page)).selection, [line.id]);
+  await page.waitForTimeout(500); // not a double-click
+  await page.mouse.click(over.x, over.y);
+  assert.deepEqual((await state(page)).selection, [mid], 'the item, the line selected');
 });

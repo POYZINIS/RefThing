@@ -15,6 +15,9 @@ export type Appearance = {
   backdropOpacity: number;
   /** Mouse-wheel zoom speed multiplier (1 = default). */
   zoomSpeed: number;
+  /** A right click while drawing puts the draw tool away (else it opens
+   *  the menu, as when not drawing). */
+  rightClickEndsDrawing: boolean;
   /** Dragging the window's left / top edge: hold the board exactly in
    *  place (Windows shows each step's previous frame shifted — a jitter),
    *  or let it ride with the window and glide back once the drag stops. */
@@ -32,6 +35,7 @@ const DEFAULTS: Appearance = {
   glass: true,
   backdropOpacity: 0.55,
   zoomSpeed: 1,
+  rightClickEndsDrawing: true,
   windowResize: 'exact',
   frameCap: 0,
 };
@@ -76,11 +80,18 @@ export const useAppearance = create<AppearanceStore>((set, get) => {
     ...initial,
     resolved: resolveTheme(initial.theme),
     set(patch) {
-      const { theme, glass, backdropOpacity, zoomSpeed, windowResize, frameCap } = {
-        ...get(),
-        ...patch,
+      const all = { ...get(), ...patch };
+      const { theme, glass, backdropOpacity, zoomSpeed, windowResize, frameCap } = all;
+      const { rightClickEndsDrawing } = all;
+      const next = {
+        theme,
+        glass,
+        backdropOpacity,
+        zoomSpeed,
+        rightClickEndsDrawing,
+        windowResize,
+        frameCap,
       };
-      const next = { theme, glass, backdropOpacity, zoomSpeed, windowResize, frameCap };
       save(next);
       set({ ...next, resolved: resolveTheme(theme) });
     },

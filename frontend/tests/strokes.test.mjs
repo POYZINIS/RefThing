@@ -14,6 +14,7 @@ import {
   grow,
   jointHandlePx,
   jointHandles,
+  lineWidthAt,
   loosened,
   pointInBox,
   pulledJoints,
@@ -129,6 +130,17 @@ test('joint handles grow as the board is zoomed in, at half the rate the line do
   // Nothing sensible to go on: the least.
   assert.equal(jointHandlePx(1, 0), 12);
   assert.equal(jointHandlePx(Number.NaN, 1), 12);
+});
+
+test('a line keeps its weight fully zoomed in, and a quarter of it with the whole board in view', () => {
+  const px = (zoom, board) => lineWidthAt(8, zoom, board) * zoom;
+  for (const board of [0.04, 0.25, 1]) {
+    assert.ok(close(px(4, board), 8), 'fully zoomed in');
+    assert.ok(close(px(board, board), 2), 'the whole board');
+    assert.ok(close(px(board / 4, board), 2), 'no thinner further out');
+    // Halfway between, in zoom steps: halfway between.
+    assert.ok(close(px(Math.sqrt(4 * board), board), 5));
+  }
 });
 
 test("joints are a bone apart as the whole board shows, whatever the zoom they're drawn at", () => {

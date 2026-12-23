@@ -114,6 +114,7 @@ import {
   grow,
   jointHandlePx,
   jointHandles,
+  lineWidthAt,
   loosened,
   pointInBox,
   pulledJoints,
@@ -571,6 +572,8 @@ function BoardApp() {
     const host = canvasHost.current;
     return host ? boardZoom(extentRef.current, host.clientWidth, host.clientHeight) : 1;
   };
+  const boardScaleRef = useRef(boardScale);
+  boardScaleRef.current = boardScale;
 
   // The control scheme is data: apply the user's bindings.toml (if any)
   // over the defaults before any input arrives.
@@ -624,6 +627,7 @@ function BoardApp() {
   useEffect(() => {
     if (!canvasHost.current) return;
     const canvas = new BoardCanvas({
+      boardZoom: () => boardScaleRef.current(),
       onViewportChange: (viewport, source) => {
         // The target camera is only read by saves and the view manager, so a
         // pan updates it once on release instead of re-rendering per move
@@ -942,8 +946,7 @@ function BoardApp() {
       ? loosened(liveCandidate.stroke, moving)
       : liveCandidate.stroke;
     const joints = pulledJoints(stroke, liveCandidate, boxOf);
-    const shown = jointHandles(joints, stroke, strokeClip(stroke, boxOf));
-    return { node: liveCandidate, stroke, joints, shown };
+    return { node: liveCandidate, stroke, joints, clip: strokeClip(stroke, boxOf) };
   }, [drawActive, liveCandidate, boardNodesById, previewPatches, dragPreview]);
   const drawKey = (bindings().keys.draw_tool?.keys[0] ?? 'P').toUpperCase();
   // A lone selected PDF shows its page bar (the page is the canvas's).
@@ -3239,6 +3242,13 @@ function BoardApp() {
             Math.hypot(event.screenX - press.x, event.screenY - press.y) >= RIGHT_CLICK_EPSILON_PX
           )
             return;
+          // Drawing: the click puts the pen away (Settings → Mouse); the
+          // next one opens the menu.
+          const tool = useDrawTool.getState();
+          if (tool.active && useAppearance.getState().rightClickEndsDrawing) {
+            tool.setActive(false);
+            return;
+          }
           const canvas = boardCanvas.current;
           if (!canvas || !activeBoardId) return;
           const nodeId = canvas.nodeIdAt(event.clientX, event.clientY);
@@ -3325,7 +3335,14 @@ function BoardApp() {
                 <StrokeJoints
                   key={liveStroke.node.id}
                   joints={liveStroke.joints}
-                  shown={liveStroke.shown}
+                  shown={jointHandles(
+                    liveStroke.joints,
+                    {
+                      ...liveStroke.stroke,
+                      width: lineWidthAt(liveStroke.stroke.width, camera.zoom, boardScale()),
+                    },
+                    liveStroke.clip,
+                  )}
                   size={jointHandlePx(camera.zoom, boardScale())}
                   viewport={camera}
                   toWorld={(client) =>

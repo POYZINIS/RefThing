@@ -214,7 +214,8 @@ key = "PageUp"
 key = "o"
 modifiers = ["primary"]
 
-# The draw tool on / off (Escape also puts it away).
+# The draw tool on / off (Escape also puts it away, and a right click,
+# unless that is turned off in Settings).
 [keys.draw_tool]
 key = "p"
 

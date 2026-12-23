@@ -3,6 +3,7 @@ import type { BlobInfo, Group, Item, Note } from '@/api/client';
 import { isBoardItem } from '@/color/items';
 import {
   distanceToPath,
+  lineWidthAt,
   loosened,
   pulledJoints,
   type StrokeStyle,
@@ -115,6 +116,8 @@ type CanvasOptions = {
   /** The draw tool drew a path. */
   onDraw?: (drawn: DrawnPath) => void;
   snapToGrid?: boolean;
+  /** The zoom that shows the whole board (lines are thinnest there). */
+  boardZoom?: () => number;
 };
 
 /**
@@ -489,7 +492,15 @@ export class BoardCanvas {
     }
     drawStroke(this.drawLayer, {
       joints: points,
-      style: { ...this.drawStyle, smooth: false },
+      style: {
+        ...this.drawStyle,
+        width: lineWidthAt(
+          this.drawStyle.width,
+          this.renderedViewport.zoom,
+          this.options.boardZoom?.() ?? 1,
+        ),
+        smooth: false,
+      },
       ink: this.ink(),
     });
   }
@@ -858,6 +869,7 @@ export class BoardCanvas {
     const visibleNotes = new Set<string>();
     // What gestures move this frame (worked out at the first line drawn).
     let moving: ReadonlySet<string> | null = null;
+    let boardZoom: number | null = null;
     const visibleCards = new Set<string>();
     const visibleVideos = new Set<string>();
     const visiblePdfs = new Set<string>();
@@ -902,6 +914,7 @@ export class BoardCanvas {
         if (node.stroke) {
           const boxOf = (id: string) => this.boxOf(id);
           // Moved by a gesture of its own, it goes where that takes it.
+          boardZoom ??= this.options.boardZoom?.() ?? 1;
           moving ??= new Set([...this.gestureIds, ...this.controller.draggedIds()]);
           const own = moving.has(node.id) ? loosened(node.stroke, moving) : node.stroke;
           const pulled = pulledJoints(own, node, boxOf);
@@ -917,7 +930,13 @@ export class BoardCanvas {
               end: held(preview.at(-1), pulled.at(-1)) ? clip.end : null,
             };
           }
-          stroke = { joints: preview ?? pulled, style: node.stroke, ink: this.ink(), clip };
+          stroke = {
+            joints: preview ?? pulled,
+            // As thick on screen at any zoom.
+            style: { ...node.stroke, width: lineWidthAt(node.stroke.width, zoom, boardZoom) },
+            ink: this.ink(),
+            clip,
+          };
           this.strokeFrames.set(node.id, stroke);
         }
       } else if (node.kind === 'pdf') {
@@ -1041,10 +1060,13 @@ export class BoardCanvas {
   private visibleNodes(): CanvasNode[] {
     const width = this.app.screen.width / this.renderedViewport.zoom;
     const height = this.app.screen.height / this.renderedViewport.zoom;
-    const left = -this.renderedViewport.x / this.renderedViewport.zoom - 256;
-    const top = -this.renderedViewport.y / this.renderedViewport.zoom - 256;
-    const right = left + width + 512;
-    const bottom = top + height + 512;
+    // Room around the view: at least 32 screen px, for a line's thickness
+    // (the same on screen at any zoom, so past its box when zoomed out).
+    const margin = Math.max(256, 32 / this.renderedViewport.zoom);
+    const left = -this.renderedViewport.x / this.renderedViewport.zoom - margin;
+    const top = -this.renderedViewport.y / this.renderedViewport.zoom - margin;
+    const right = left + width + margin * 2;
+    const bottom = top + height + margin * 2;
     const candidates = new Map<string, CanvasNode>();
     const cellSize = 512;
     for (let x = Math.floor(left / cellSize); x <= Math.floor(right / cellSize); x += 1) {

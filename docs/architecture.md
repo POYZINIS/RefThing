@@ -147,6 +147,9 @@ WebSocket (api/ws.ts) is receive-only: other clients' diffs and job events.
     committed, `settledStroke` bakes the result into the line in the same
     undo step, and a bone stretched past twice its length is split
     (`grow`) — more joints, the chain unbroken.
+  - A line's weight is in screen px (`lineWidthAt`): all of it fully
+    zoomed in, easing to a quarter (`LINE_FAR_SCALE`) with the whole board in
+    view, so it neither fades out on a wide board nor swells zoomed in.
   - A line stops short of the nodes its ends are joined to: the path is
     drawn from where it leaves one node's box to where it reaches the
     other's, a gap outside each edge (`visiblePath` / `clippedPath`), so

@@ -17,6 +17,8 @@
  * to them again, upright.
  */
 
+import { MAX_ZOOM } from '../canvas/coordinates';
+
 export const STROKE_TYPE = 'stroke';
 
 export type Point = { x: number; y: number };
@@ -28,7 +30,7 @@ export type StrokeEnd = 'none' | 'arrow';
 export type Anchor = { id: string; u: number; v: number };
 
 export type StrokeStyle = {
-  /** World px. */
+  /** Screen px fully zoomed in; less further out ({@link lineWidthAt}). */
   width: number;
   /** A colour; null: the board's ink (follows the theme). */
   color: string | null;
@@ -72,6 +74,24 @@ export const BONE_SCREEN_PX = 128;
 /** How far a drawn line's curve may stray from the smoothed path once its
  *  joints are thinned (screen px, as drawn). */
 const THIN_SCREEN_PX = 2;
+
+/** How much of its weight a line keeps on screen with the whole board in
+ *  view (all of it fully zoomed in). */
+export const LINE_FAR_SCALE = 0.25;
+
+/**
+ * How thick a line of `width` (screen px fully zoomed in) is drawn at
+ * `zoom`, world px: its whole weight fully zoomed in, easing evenly with
+ * each zoom step down to {@link LINE_FAR_SCALE} of it where the whole board
+ * is in view (`boardZoom`, state/commands.ts) and further out.
+ */
+export function lineWidthAt(width: number, zoom: number, boardZoom: number): number {
+  const at = Math.max(zoom, 1e-6);
+  const far = Math.min(Math.max(boardZoom, 1e-6), MAX_ZOOM / 2);
+  const closer = Math.log(at / far) / Math.log(MAX_ZOOM / far);
+  const t = Math.min(1, Math.max(0, closer));
+  return (width * (LINE_FAR_SCALE + (1 - LINE_FAR_SCALE) * t)) / at;
+}
 
 /** A joint handle's size on screen, px: least with the whole board in
  *  view (or further out), most however close in. */
@@ -693,7 +713,8 @@ export function visiblePath(
   style: Pick<StrokeStyle, 'smooth' | 'width'>,
   clip?: StrokeClip | null,
 ): Point[] {
-  const path = strokePath(joints, style.smooth, style.width);
+  // Sampled finer than it is thick, so a thick line's bends stay round.
+  const path = strokePath(joints, style.smooth, style.width / 4);
   return clip ? clippedPath(path, clip.start, clip.end, endGap(style.width)) : path;
 }
 

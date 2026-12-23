@@ -333,16 +333,19 @@ export class NodeInteractionController {
   }
 
   /**
-   * One z order for every kind: the topmost painted node is the topmost
-   * hit. Ties resolve like the renderer (later in the list paints on top).
-   * Hit tests use node.containsPoint (rotation-aware).
+   * The topmost painted node is the topmost hit; ties resolve like the
+   * renderer (later in the list paints on top). Hit tests use
+   * node.containsPoint (rotation-aware). Drawn lines come last, whatever
+   * their z: one crossing an item never takes the pointer from it.
    */
   private hitTest(point: { x: number; y: number }): BoardNode | null {
-    const nodes = this.host.candidates();
+    const item = this.joinable(point);
+    if (item) return item;
     let best: BoardNode | null = null;
     // A thin line is hit within a few screen px of it.
     const slop = LINE_SLOP_PX / Math.max(this.host.zoom(), 1e-6);
-    for (const node of nodes) {
+    for (const node of this.host.candidates()) {
+      if (node.kind !== 'stroke') continue;
       if (best !== null && node.zIndex < best.zIndex) continue;
       if (this.host.hits?.(node, point, slop) ?? node.containsPoint(point, slop)) best = node;
     }

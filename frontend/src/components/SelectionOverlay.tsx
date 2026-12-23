@@ -517,8 +517,10 @@ export function SelectionOverlay({
         height: screen.height,
         cursor,
         // §4 RULE 3 — while editing, the shell is a pure visual: zones are
-        // non-interactive, not merely hidden.
-        pointerEvents: editing ? 'none' : 'auto',
+        // non-interactive, not merely hidden. A lone line's box is mostly
+        // what lies around it: only its edges take presses, and the line
+        // itself, on the canvas.
+        pointerEvents: editing || only?.kind === 'stroke' ? 'none' : 'auto',
         outline:
           editing || cropping
             ? `${SELECTED_OUTLINE_PX}px dashed ${ACCENT}`

@@ -201,6 +201,18 @@ export function SettingsSheet({ tags, onRenameTag, onDeleteTag, onClose }: Setti
               <output htmlFor="settings-zoom-speed">{appearance.zoomSpeed.toFixed(2)}×</output>
             </span>
           </div>
+          <div className="setting-row">
+            <label htmlFor="settings-draw-right-click">Right-click stops drawing</label>
+            <input
+              id="settings-draw-right-click"
+              className="switch"
+              type="checkbox"
+              role="switch"
+              aria-checked={appearance.rightClickEndsDrawing}
+              checked={appearance.rightClickEndsDrawing}
+              onChange={(event) => appearance.set({ rightClickEndsDrawing: event.target.checked })}
+            />
+          </div>
         </section>
 
         <section className="sheet-section" aria-labelledby="settings-window">

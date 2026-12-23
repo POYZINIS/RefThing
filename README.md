@@ -67,7 +67,8 @@ stay) and a banner shows the parse error.
   its menu or a double-click to play just a clip of it.
 - **PDFs** show their pages: the page bar under a selected PDF,
   PageDown / PageUp, or its menu (Go to Page…).
-- **Drawing:** the pen button beside the colour wheel's, or `P`. Lines are
+- **Drawing:** the pen button beside the colour wheel's, or `P` (a right
+  click puts it away; Settings → Mouse). Lines are
   smoothed as you draw (the toolbar can turn that off), and a line drawn
   from one item to another stays joined to both as they move, stopping at
   their edges. Right-click a line to make it an arrow, dashed or dotted,
