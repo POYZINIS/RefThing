@@ -1,5 +1,6 @@
 import {
   ArrowRightToLine,
+  Bold,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -10,6 +11,7 @@ import {
   FilePlus2,
   FolderOpen,
   History,
+  Italic,
   LayoutDashboard,
   type LucideIcon,
   Maximize,
@@ -31,6 +33,9 @@ import {
   Square,
   Sun,
   Tag,
+  TextAlignCenter,
+  TextAlignEnd,
+  TextAlignStart,
   Trash2,
   TriangleAlert,
   Volume2,
@@ -84,6 +89,11 @@ const ICONS = {
   lineArrow: MoveRight,
   lineBoth: MoveHorizontal,
   smooth: Spline,
+  bold: Bold,
+  italic: Italic,
+  alignLeft: TextAlignStart,
+  alignCenter: TextAlignCenter,
+  alignRight: TextAlignEnd,
 } satisfies Record<string, LucideIcon>;
 
 export type IconName = keyof typeof ICONS;

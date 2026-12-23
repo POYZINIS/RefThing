@@ -376,7 +376,7 @@ export function importBoard(file: File): Promise<ImportResult> {
   return request<ImportResult>('/api/boards:import', { method: 'POST', body: form });
 }
 
-/** A stored image with no item of its own (a 3D model's texture). */
+/** A stored file with no item of its own (a 3D model's texture, a font). */
 export interface StoredBlob {
   hash: string;
   mime_type: string;
@@ -390,6 +390,9 @@ export function uploadTexture(file: File): Promise<StoredBlob> {
   form.append('file', file, file.name);
   return request<StoredBlob>('/api/blobs', { method: 'POST', body: form });
 }
+
+/** Store a font file as a blob; notes set in it refer to it by hash. */
+export const uploadFont: (file: File) => Promise<StoredBlob> = uploadTexture;
 
 /** A copy of a stored file's original under its own name, on this machine
  *  (what the desktop opens in the default app). Programs and scripts are

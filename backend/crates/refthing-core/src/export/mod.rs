@@ -166,7 +166,8 @@ pub async fn export_board(
 /// The blobs a board holds (`?1` = its id): its items' own, and the ones
 /// items refer to from their metadata — 3D models' textures
 /// (`model.textures.<channel>` = a blob hash) and VST plugins' saved states
-/// (`vst_state`; those have no previews).
+/// (`vst_state`; those have no previews) — and the fonts its notes are set
+/// in (`style.font.files[].hash`).
 const BOARD_BLOBS_SQL: &str = "SELECT b.* FROM blobs b WHERE b.hash IN ( \
          SELECT i.blob_id FROM items i \
          WHERE i.board_id = ?1 AND i.blob_id IS NOT NULL \
@@ -179,6 +180,10 @@ const BOARD_BLOBS_SQL: &str = "SELECT b.* FROM blobs b WHERE b.hash IN ( \
          SELECT json_extract(m.json, '$.vst_state') FROM items i \
          JOIN item_metadata m ON m.item_id = i.id \
          WHERE i.board_id = ?1 AND json_type(m.json, '$.vst_state') = 'text' \
+         UNION \
+         SELECT json_extract(f.value, '$.hash') FROM notes n, \
+              json_each(n.content_json, '$.style.font.files') f \
+         WHERE n.board_id = ?1 AND f.type = 'object' \
      ) ORDER BY b.hash";
 
 async fn fetch_snapshot(pools: &Pools, board_id: Uuid) -> Result<BoardSnapshot, ExportError> {

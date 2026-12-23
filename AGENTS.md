@@ -48,6 +48,9 @@ frontend/           React + PixiJS app (Vite)
   src/media/        YouTube links, clips and the nocookie embed (pure)
   src/pdf/          PDF.js (lazy): one shared worker, page rendering on
                     the main thread, page maths (pages.ts — pure)
+  src/fonts/        fonts the user adds for notes: reading the file (sfnt.ts,
+                    pure), the list and loading (library.ts), which weights
+                    a font can draw (weights.ts)
   src/draw/         drawn lines: the `stroke` item, smoothing, joints,
                     joining to nodes (strokes.ts — pure) + the tool state
   src/vst/          plugins: the blob-less `vst` item, ports and cable rules

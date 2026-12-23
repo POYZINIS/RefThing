@@ -59,13 +59,20 @@ import {
   viewOf,
 } from '@/canvas/nodes/modelView';
 import {
+  BOLD,
+  type CustomFont,
+  DEFAULT_NOTE_STYLE,
+  fontFamily,
+  isBold,
   NOTE_FONTS,
-  NOTE_SIZES,
+  NOTE_LIMITS,
+  type NoteFont,
   type NoteFontId,
   type NoteStyle,
   noteStyle,
   noteText,
-  storedStyle,
+  restyled,
+  sameFont,
 } from '@/canvas/nodes/noteText';
 import { outlineRadius } from '@/canvas/nodes/registry';
 import type { CanvasNode, NodeChange, NodePatch, SpriteNode } from '@/canvas/nodes/types';
@@ -129,6 +136,8 @@ import {
   strokeMetadata,
 } from '@/draw/strokes';
 import { features } from '@/features';
+import { ensureFonts, useFonts } from '@/fonts/library';
+import { nearestStep, weightsOf } from '@/fonts/weights';
 import {
   onlyLink,
   setPoint,
@@ -333,6 +342,9 @@ function BoardApp() {
   const [orbit, setOrbit] = useState<{ id: string; session: string } | null>(null);
   // Texture import: the picker, and which channel of which models it fills.
   const textureInput = useRef<HTMLInputElement>(null);
+  const fontInput = useRef<HTMLInputElement>(null);
+  /** The notes a font being picked is for. */
+  const pendingFont = useRef<string[]>([]);
   const pendingTexture = useRef<{ channel: TextureChannel; ids: string[] } | null>(null);
   // A model's view while a gesture changes it (orbit, Alt+drag, the sun
   // trackball): the canvas renders it live and the gizmo follows it.
@@ -525,16 +537,40 @@ function BoardApp() {
     selectedNodeIds.length === 1 && primaryNodeId && noteIds.has(primaryNodeId)
       ? primaryNodeId
       : null;
+  /** A text slider being dragged in the menu: the selected notes show it,
+   *  and letting go saves it. */
+  const [notePreview, setNotePreview] = useState<NotePreview | null>(null);
   // Notes keep a live preview while either the shell or the controller drags.
   const renderedNotes = useMemo(
     () =>
       snapshot?.notes.map((note) => {
         const preview = previewPatches[note.id] ?? dragPreview[note.id];
         // Live: shrinking a note onto its text scales the text (noteWithResize).
-        return noteWithResize(note, preview);
+        const resized = noteWithResize(note, preview);
+        if (!notePreview?.ids.includes(note.id)) return resized;
+        return {
+          ...resized,
+          content_json: restyled(resized.content_json, notePreview.style ?? {}),
+          opacity: notePreview.opacity ?? resized.opacity,
+        };
       }) ?? [],
-    [snapshot?.notes, previewPatches, dragPreview],
+    [snapshot?.notes, previewPatches, dragPreview, notePreview],
   );
+  // Fonts the user added: the board's own load with it, and text redraws as
+  // each arrives.
+  const fontsLoaded = useFonts((state) => state.loaded);
+  const addedFonts = useFonts((state) => state.added);
+  const boardFonts = useMemo(() => {
+    const fonts = new Map<string, CustomFont>();
+    for (const note of snapshot?.notes ?? []) {
+      const { font } = noteStyle(note.content_json);
+      if (typeof font !== 'string') fonts.set(font.family, font);
+    }
+    return [...fonts.values()];
+  }, [snapshot?.notes]);
+  useEffect(() => {
+    void ensureFonts(boardFonts);
+  }, [boardFonts]);
   // The selected note reads from the LIVE (previewed) list so the transform
   // shell and the note body always match what the user is dragging.
   const selectedNote = selectedNoteId
@@ -724,11 +760,11 @@ function BoardApp() {
     boardCanvas.current?.setZoomSpeed(zoomSpeed);
   }, [zoomSpeed]);
   // Unfilled notes draw their text in the theme's flip, and the colour
-  // wheel is theme glass: repaint on a switch.
+  // wheel is theme glass: repaint on a switch — and once an added font is in.
   // biome-ignore lint/correctness/useExhaustiveDependencies: repaint triggers
   useEffect(() => {
     boardCanvas.current?.redraw();
-  }, [theme, glass]);
+  }, [theme, glass, fontsLoaded]);
 
   // Copy / cut / paste ride the platform's own clipboard events (Ctrl/Cmd+C,
   // X, V): they carry clipboard data synchronously and need no permission.
@@ -1679,24 +1715,47 @@ function BoardApp() {
       link.download = node.label;
       link.click();
     },
-    /** Restyle the selected notes (content_json.style) as one undo step. */
-    styleNotes: (patch: Partial<NoteStyle>) => {
-      if (!snapshot) return;
+    /** Restyle notes (content_json.style; the selected ones, unless given)
+     *  as one undo step. The chosen size wins: the box stays, and text past
+     *  its bottom clips (resize the note to show it). */
+    styleNotes: (
+      patch: Partial<NoteStyle>,
+      ids: readonly string[] = selectedNoteRecords.map((note) => note.id),
+      coalesceKey?: string,
+    ) => {
       const now = Date.now();
-      const ops: BatchRequestOp[] = selectedNoteRecords.map((note) => {
-        const style = { ...noteStyle(note.content_json), ...patch };
-        const { style: _old, ...rest } = (note.content_json ?? {}) as Record<string, unknown>;
-        const stored = storedStyle(style);
-        const content = Object.keys(stored).length > 0 ? { ...rest, style: stored } : rest;
-        // The chosen size wins: the box stays, and text past its bottom
-        // clips (resize the note to show it).
-        return {
-          kind: 'put_note' as const,
-          op_id: crypto.randomUUID(),
-          note: { ...note, content_json: content, updated_at: now },
-        };
-      });
-      if (ops.length > 0) commitBoardOps.current(ops, 'Text style');
+      const ops: BatchRequestOp[] = (snapshot?.notes ?? [])
+        .filter((note) => ids.includes(note.id))
+        .map((note) => {
+          // An added font brings every file it has by now (a bold added
+          // since), so the board carries them all.
+          const { font } = { ...noteStyle(note.content_json), ...patch };
+          const current = addedFonts.find((added) => sameFont(added, font)) ?? font;
+          const content = restyled(note.content_json, { ...patch, font: current });
+          return {
+            kind: 'put_note' as const,
+            op_id: crypto.randomUUID(),
+            note: { ...note, content_json: content, updated_at: now },
+          };
+        });
+      if (ops.length > 0) commitBoardOps.current(ops, 'Text style', coalesceKey);
+    },
+    /** Pick font files; the notes selected now are set in the font. */
+    chooseFont: () => {
+      pendingFont.current = selectedNoteRecords.map((note) => note.id);
+      fontInput.current?.click();
+    },
+    addFonts: async (files: File[]) => {
+      const ids = pendingFont.current;
+      try {
+        const font = await useFonts.getState().add(files);
+        if (font) actionsRef.current.styleNotes({ font }, ids);
+      } catch (error) {
+        setNotice({
+          title: "Couldn't add the font",
+          message: error instanceof Error ? error.message : String(error),
+        });
+      }
     },
     /** The selected notes' fill; null = none (text only, over the board). */
     fillNotes: (fill: string | null) => {
@@ -1710,10 +1769,13 @@ function BoardApp() {
     },
     /** Ctrl/Cmd+B / +I on selected notes: on for all, unless all are on. */
     bold: () =>
-      actionsRef.current.styleNotes({ bold: !selectedNoteStyles.every((style) => style.bold) }),
+      actionsRef.current.styleNotes({
+        weight: selectedNoteStyles.every(isBold) ? DEFAULT_NOTE_STYLE.weight : BOLD,
+      }),
     italic: () =>
       actionsRef.current.styleNotes({
         italic: !selectedNoteStyles.every((style) => style.italic),
+        slant: 0,
       }),
     restoreProportions: () => {
       const changes = restoreProportionsChanges(shellNodes, ({ id }) => {
@@ -2083,13 +2145,13 @@ function BoardApp() {
       pendingTexture.current = { channel, ids };
       textureInput.current?.click();
     },
-    setOpacity: (opacity: number) => {
+    setOpacity: (opacity: number, coalesceKey?: string) => {
       const changes: NodeChange[] = shellNodes.map((node) => ({
         id: node.id,
         kind: node.kind === 'note' ? 'note' : 'item',
         patch: { opacity },
       }));
-      commitNodeChanges.current(changes, 'Opacity');
+      commitNodeChanges.current(changes, 'Opacity', coalesceKey);
     },
     zoomToFit: () => {
       const canvas = boardCanvas.current;
@@ -2590,6 +2652,7 @@ function BoardApp() {
           rotation: node.rotation,
           zIndex: node.zIndex,
           poster: node.kind === 'note' ? undefined : node.poster,
+          style: node.kind === 'note' ? node.style : undefined,
           colors: node.kind === 'palette' ? node.colors : undefined,
           wheel: node.kind === 'colorwheel' ? node.wheel : undefined,
           vst: node.kind === 'vst' ? node.vst : undefined,
@@ -2928,6 +2991,58 @@ function BoardApp() {
 
   // Text controls for the notes in the selection (§5B: a note's rare
   // actions live in its menu). Rows stay open while you adjust.
+  // The menu shows every font in its own letters; a slider let go of by
+  // closing the menu (Escape) changes nothing.
+  const menuOpen = menu !== null;
+  useEffect(() => {
+    if (menuOpen) void ensureFonts(addedFonts);
+    else setNotePreview(null);
+  }, [menuOpen, addedFonts]);
+  const shownNotes = renderedNotes.filter((note) => selectedNodeIds.includes(note.id));
+  const shownStyle = noteStyle(shownNotes[0]?.content_json);
+  /** A slider over one text setting: the notes show it as it moves; letting
+   *  go saves it (steps close together are one undo). */
+  const styleSlider = (
+    label: string,
+    range: { value: number; min: number; max: number; step: number; text: string },
+    patch: (value: number) => Partial<NoteStyle>,
+    disabled = false,
+  ): MenuEntry => {
+    const ids = selectedNoteRecords.map((note) => note.id);
+    return {
+      label,
+      action: () => undefined,
+      slider: {
+        ...range,
+        disabled,
+        onSlide: (value) => setNotePreview({ ids, style: patch(value) }),
+        onSettle: (value) => {
+          setNotePreview(null);
+          actions.styleNotes(patch(value), ids, `text:${label}:${ids.join()}`);
+        },
+      },
+    };
+  };
+  const weightSlider = (): MenuEntry => {
+    const weights = weightsOf(shownStyle.font);
+    if ('from' in weights) {
+      const value = Math.min(weights.to, Math.max(weights.from, shownStyle.weight));
+      return styleSlider(
+        'Weight',
+        { value, min: weights.from, max: weights.to, step: 1, text: String(value) },
+        (weight) => ({ weight }),
+      );
+    }
+    // Only these weights exist in the font: the slider moves between them.
+    const { steps } = weights;
+    const value = nearestStep(steps, shownStyle.weight);
+    return styleSlider(
+      'Weight',
+      { value, min: 0, max: Math.max(1, steps.length - 1), step: 1, text: String(steps[value]) },
+      (index) => ({ weight: steps[index] ?? DEFAULT_NOTE_STYLE.weight }),
+      steps.length < 2,
+    );
+  };
   const every = <K extends keyof NoteStyle>(key: K, value: NoteStyle[K]) =>
     selectedNoteStyles.length > 0 && selectedNoteStyles.every((style) => style[key] === value);
   const fills = selectedNoteRecords.map((note) => note.bg_color);
@@ -3055,10 +3170,60 @@ function BoardApp() {
             action: () => actions.setModel(viewOf(DEFAULT_MODEL_SETTINGS), 'Reset View'),
           },
         ];
+  const notesOnly = selectedNoteRecords.length === selectedNodeIds.length;
+  const opacitySlider: MenuEntry = {
+    label: 'Opacity',
+    action: () => undefined,
+    slider: {
+      value: Math.round((shownNotes[0]?.opacity ?? 1) * 100),
+      min: 5,
+      max: 100,
+      step: 1,
+      text: `${Math.round((shownNotes[0]?.opacity ?? 1) * 100)}%`,
+      onSlide: (value) =>
+        setNotePreview({ ids: selectedNoteRecords.map((note) => note.id), opacity: value / 100 }),
+      onSettle: (value) => {
+        setNotePreview(null);
+        actions.setOpacity(value / 100, `opacity:${selectedNodeIds.join()}`);
+      },
+    },
+  };
   const textMenu: MenuEntry[] =
     selectedNoteRecords.length === 0
       ? []
       : [
+          { separator: true, heading: true, label: 'Text' },
+          {
+            label: 'Font',
+            detail: selectedNoteStyles.every((style) => sameFont(style.font, shownStyle.font))
+              ? fontLabel(shownStyle.font)
+              : 'Mixed',
+            font: fontFamily(shownStyle.font),
+            action: () => undefined,
+            submenu: [
+              ...[
+                ...(Object.keys(NOTE_FONTS) as NoteFontId[]),
+                ...addedFonts,
+                ...boardFonts.filter((font) => !addedFonts.some((added) => sameFont(added, font))),
+              ].map((font) => ({
+                label: fontLabel(font),
+                font: fontFamily(font),
+                checked: selectedNoteStyles.every((style) => sameFont(style.font, font)),
+                keepOpen: true,
+                action: () => actions.styleNotes({ font }),
+                ...(typeof font !== 'string' && addedFonts.includes(font)
+                  ? {
+                      remove: {
+                        label: `Remove ${font.family} from the list`,
+                        action: () => useFonts.getState().remove(font.family),
+                      },
+                    }
+                  : {}),
+              })),
+              { separator: true as const, label: 'fonts' },
+              { label: 'Add Font…', action: actions.chooseFont },
+            ],
+          },
           {
             label: 'Style',
             keepOpen: true,
@@ -3066,51 +3231,89 @@ function BoardApp() {
             choices: [
               {
                 label: 'Bold',
+                icon: 'bold',
                 toggle: true,
-                active: every('bold', true),
+                active: selectedNoteStyles.every(isBold),
                 action: actions.bold,
               },
               {
                 label: 'Italic',
+                icon: 'italic',
                 toggle: true,
                 active: every('italic', true),
                 action: actions.italic,
               },
+              ...(
+                [
+                  ['Left', 'left', 'alignLeft'],
+                  ['Center', 'center', 'alignCenter'],
+                  ['Right', 'right', 'alignRight'],
+                ] as const
+              ).map(([label, align, icon]) => ({
+                label,
+                icon,
+                apart: align === 'left',
+                active: every('align', align),
+                action: () => actions.styleNotes({ align }),
+              })),
             ],
           },
+          styleSlider(
+            'Size',
+            {
+              // Even steps along the track are even ratios of size.
+              value: sizeToTrack(shownStyle.size),
+              min: 0,
+              max: SIZE_TRACK,
+              step: 1,
+              text: String(Math.round(shownStyle.size)),
+            },
+            (at) => ({ size: trackToSize(at) }),
+          ),
+          weightSlider(),
+          styleSlider(
+            'Slant',
+            {
+              value: shownStyle.slant,
+              min: NOTE_LIMITS.slant[0],
+              max: NOTE_LIMITS.slant[1],
+              step: 1,
+              text: `${Math.round(shownStyle.slant)}°`,
+            },
+            // A lean of its own takes over from the font's italic.
+            (slant) => ({ slant, italic: false }),
+          ),
+          styleSlider(
+            'Line spacing',
+            {
+              value: shownStyle.leading,
+              min: NOTE_LIMITS.leading[0],
+              max: NOTE_LIMITS.leading[1],
+              step: 0.05,
+              text: `${shownStyle.leading.toFixed(2)}×`,
+            },
+            (leading) => ({ leading }),
+          ),
+          styleSlider(
+            'Letter spacing',
+            {
+              value: shownStyle.spacing,
+              min: NOTE_LIMITS.spacing[0],
+              max: NOTE_LIMITS.spacing[1],
+              step: 0.01,
+              text: `${Math.round(shownStyle.spacing * 100)}%`,
+            },
+            (spacing) => ({ spacing }),
+          ),
           {
-            label: 'Align',
+            label: 'Markdown',
             keepOpen: true,
-            action: () => undefined,
-            choices: (['left', 'center', 'right'] as const).map((align) => ({
-              label: align[0]?.toUpperCase() + align.slice(1),
-              active: every('align', align),
-              action: () => actions.styleNotes({ align }),
-            })),
+            checked: every('markdown', true),
+            action: () => actions.styleNotes({ markdown: !every('markdown', true) }),
           },
+          { separator: true, heading: true, label: 'Color' },
           {
-            label: 'Font',
-            keepOpen: true,
-            action: () => undefined,
-            choices: (Object.keys(NOTE_FONTS) as NoteFontId[]).map((font) => ({
-              label: NOTE_FONTS[font].label,
-              font: NOTE_FONTS[font].family,
-              active: every('font', font),
-              action: () => actions.styleNotes({ font }),
-            })),
-          },
-          {
-            label: 'Size',
-            keepOpen: true,
-            action: () => undefined,
-            choices: NOTE_SIZES.map((size) => ({
-              label: size.label,
-              active: every('size', size.px),
-              action: () => actions.styleNotes({ size: size.px }),
-            })),
-          },
-          {
-            label: 'Text color',
+            label: 'Text',
             keepOpen: true,
             action: () => undefined,
             choices: [
@@ -3147,12 +3350,9 @@ function BoardApp() {
               })),
             ],
           },
-          {
-            label: 'Markdown',
-            keepOpen: true,
-            checked: every('markdown', true),
-            action: () => actions.styleNotes({ markdown: !every('markdown', true) }),
-          },
+          // With anything else selected too, opacity is the whole selection's
+          // (its row further down).
+          ...(notesOnly ? [opacitySlider] : []),
           { separator: true, label: 'text' },
         ];
 
@@ -3843,15 +4043,19 @@ function BoardApp() {
                         disabled: selectedItemIds.length < 2,
                         action: actions.group,
                       },
-                  {
-                    label: 'Opacity',
-                    action: () => undefined,
-                    choices: [1, 0.75, 0.5, 0.25].map((value) => ({
-                      label: `${value * 100}%`,
-                      active: shellNodes.every((node) => node.opacity === value),
-                      action: () => actions.setOpacity(value),
-                    })),
-                  },
+                  ...(notesOnly
+                    ? []
+                    : [
+                        {
+                          label: 'Opacity',
+                          action: () => undefined,
+                          choices: [1, 0.75, 0.5, 0.25].map((value) => ({
+                            label: `${value * 100}%`,
+                            active: shellNodes.every((node) => node.opacity === value),
+                            action: () => actions.setOpacity(value),
+                          })),
+                        },
+                      ]),
                   ...(selectionGrouped
                     ? [
                         selectionLocked
@@ -3959,6 +4163,21 @@ function BoardApp() {
         }}
       />
       <input
+        ref={fontInput}
+        className="visually-hidden"
+        type="file"
+        accept=".ttf,.otf"
+        multiple
+        tabIndex={-1}
+        aria-hidden="true"
+        data-testid="font-input"
+        onChange={(event) => {
+          const files = event.target.files ? [...event.target.files] : [];
+          event.target.value = '';
+          if (files.length > 0) void actions.addFonts(files);
+        }}
+      />
+      <input
         ref={boardFileInput}
         className="visually-hidden"
         type="file"
@@ -4000,6 +4219,20 @@ const MAX_RESIDENT_MEDIA = 6;
 const RIGHT_CLICK_EPSILON_PX = 3;
 /** Palettes dropped this close (screen px) end to end join up. */
 const JOIN_DISTANCE_PX = 18;
+
+/** What a text slider shows on the notes before it is let go. */
+type NotePreview = { ids: readonly string[]; style?: Partial<NoteStyle>; opacity?: number };
+
+const fontLabel = (font: NoteFont) =>
+  typeof font === 'string' ? NOTE_FONTS[font].label : font.family;
+
+/** The Size slider's track, in steps, and the text sizes along it. */
+const SIZE_TRACK = 200;
+const [SMALLEST, LARGEST] = NOTE_LIMITS.size;
+const trackToSize = (at: number) =>
+  Math.round(SMALLEST * (LARGEST / SMALLEST) ** (at / SIZE_TRACK));
+const sizeToTrack = (size: number) =>
+  Math.round((Math.log(size / SMALLEST) / Math.log(LARGEST / SMALLEST)) * SIZE_TRACK);
 
 /** Note text colours (plus Automatic: the theme's flip, or contrast with a
  *  fill). Board content, so fixed across themes. */

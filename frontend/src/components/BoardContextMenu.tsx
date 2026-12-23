@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { Icon } from '@/ui/Icon';
+import { Icon, type IconName } from '@/ui/Icon';
 import { enter } from '@/ui/motion';
 
 export type { Entry as MenuEntry };
@@ -13,8 +13,25 @@ type Choice = {
   swatch?: string | null;
   /** An independent on/off (Bold, Italic) rather than one-of-several. */
   toggle?: boolean;
-  /** Render this glyph-like label in a font (e.g. font previews). */
-  font?: string;
+  /** Render as an icon (the label becomes its accessible name). */
+  icon?: IconName;
+  /** Set apart from the choices before it: another kind of choice. */
+  apart?: boolean;
+};
+/** A value dragged along a range. */
+type Slider = {
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  /** The value as shown beside it. */
+  text: string;
+  /** Nothing to choose (the text says why). */
+  disabled?: boolean;
+  /** While it is dragged: show it. */
+  onSlide: (value: number) => void;
+  /** Let go, or stepped with a key: keep it. */
+  onSettle: (value: number) => void;
 };
 type Entry =
   /** A line between groups of entries — or, as a `heading`, the name of the
@@ -31,6 +48,14 @@ type Entry =
       /** Renders the entry as a labelled row of inline choices (e.g. opacity
        *  presets) instead of a single command. */
       choices?: Choice[];
+      /** Renders the entry as a labelled slider. */
+      slider?: Slider;
+      /** The CSS font its label (or its `detail`) is written in. */
+      font?: string;
+      /** What a submenu's row is set to now. */
+      detail?: string;
+      /** A small button at the end of the row that takes the entry away. */
+      remove?: { label: string; action: () => void };
       /** Picking a choice leaves the menu open (styling several things). */
       keepOpen?: boolean;
       /** Renders an inline text field; Enter submits (e.g. "New tag…"). */
@@ -40,13 +65,19 @@ type Entry =
       submenu?: Entry[];
     };
 
-/** Every enabled button of the menu (or submenu) holding `element`. */
-function siblingsOf(element: Element | null): HTMLButtonElement[] {
+const isRange = (target: EventTarget | null): target is HTMLInputElement =>
+  target instanceof HTMLInputElement && target.type === 'range';
+
+/** Every enabled button and slider of the menu (or submenu) holding
+ *  `element`. */
+function siblingsOf(element: Element | null): HTMLElement[] {
   const menu = element?.closest('[role="menu"]');
   if (!menu) return [];
-  return [...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')].filter(
-    (button) => button.closest('[role="menu"]') === menu,
-  );
+  return [
+    ...menu.querySelectorAll<HTMLElement>(
+      'button:not(:disabled), input[type="range"]:not(:disabled)',
+    ),
+  ].filter((control) => control.closest('[role="menu"]') === menu);
 }
 
 export function BoardContextMenu({
@@ -69,17 +100,16 @@ export function BoardContextMenu({
         onClose();
         return;
       }
-      // A text field keeps its own keys (the tag name being typed).
-      if (event.target instanceof HTMLInputElement) return;
+      // A text field keeps its own keys (the tag name being typed). A slider
+      // keeps ← and →; ↑ and ↓ move on, as from any row.
+      if (event.target instanceof HTMLInputElement && !isRange(event.target)) return;
       if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
       event.preventDefault();
       event.stopPropagation();
       const focused = document.activeElement;
-      const buttons = siblingsOf(focused);
-      const index = buttons.indexOf(focused as HTMLButtonElement);
-      buttons[
-        (index + (event.key === 'ArrowDown' ? 1 : buttons.length - 1)) % buttons.length
-      ]?.focus();
+      const rows = siblingsOf(focused);
+      const index = rows.indexOf(focused as HTMLElement);
+      rows[(index + (event.key === 'ArrowDown' ? 1 : rows.length - 1)) % rows.length]?.focus();
     };
     window.addEventListener('pointerdown', closeOutside);
     const element = layer.current;
@@ -96,6 +126,46 @@ export function BoardContextMenu({
     <div ref={layer} className="board-context-menu-layer">
       <MenuLevel label="Board actions" entries={entries} point={position} onClose={onClose} />
     </div>
+  );
+}
+
+/** What a choice's button shows (a swatch is its own background). */
+function ChoiceFace({ choice }: { choice: Choice }) {
+  if (choice.icon) return <Icon name={choice.icon} size={15} />;
+  return choice.swatch === undefined ? choice.label : null;
+}
+
+/** A labelled slider. Dragging shows each value; letting go keeps the last
+ *  (the platform's `change`, which React folds into `onChange`). */
+function SliderRow({ label, slider }: { label: string; slider: Slider }) {
+  const input = useRef<HTMLInputElement>(null);
+  const settle = useRef(slider.onSettle);
+  settle.current = slider.onSettle;
+  // A layout effect: it lets go before the slider leaves the page, when the
+  // browser reports a drag cut short (Escape closes the menu) as a change.
+  useLayoutEffect(() => {
+    const element = input.current;
+    const onChange = () => settle.current(Number(element?.value));
+    element?.addEventListener('change', onChange);
+    return () => element?.removeEventListener('change', onChange);
+  }, []);
+  return (
+    <label className={slider.disabled ? 'menu-slider disabled' : 'menu-slider'}>
+      <span>{label}</span>
+      <input
+        ref={input}
+        type="range"
+        aria-label={label}
+        aria-valuetext={slider.text}
+        min={slider.min}
+        max={slider.max}
+        step={slider.step}
+        disabled={slider.disabled}
+        value={slider.value}
+        onChange={(event) => slider.onSlide(Number(event.target.value))}
+      />
+      <output>{slider.text}</output>
+    </label>
   );
 }
 
@@ -249,8 +319,17 @@ function MenuLevel({
               }}
             >
               <span>{entry.label}</span>
+              {entry.detail && (
+                <span className="menu-detail" style={{ fontFamily: entry.font }}>
+                  {entry.detail}
+                </span>
+              )}
               <Icon name="chevronRight" size={15} />
             </button>
+          ) : entry.slider ? (
+            <div key={entry.label} onPointerEnter={shut}>
+              <SliderRow label={entry.label} slider={entry.slider} />
+            </div>
           ) : entry.input ? (
             <form
               key={entry.label}
@@ -275,22 +354,23 @@ function MenuLevel({
                 };
                 const swatch = choice.swatch !== undefined;
                 const checked = choice.active ?? false;
+                const named = swatch || choice.icon !== undefined;
                 const common = {
-                  'aria-label': swatch ? choice.label : undefined,
+                  'aria-label': named ? choice.label : undefined,
+                  title: choice.icon ? choice.label : undefined,
                   className: swatch
                     ? `menu-swatch ${choice.swatch === null ? 'none' : ''} ${choice.swatch === 'auto' ? 'auto' : ''}`
-                    : undefined,
+                    : choice.apart
+                      ? 'apart'
+                      : undefined,
                   style: swatch
                     ? {
                         background:
                           choice.swatch && choice.swatch !== 'auto' ? choice.swatch : undefined,
                       }
-                    : choice.font
-                      ? { fontFamily: choice.font }
-                      : undefined,
+                    : undefined,
                   onClick: pick,
                 };
-                const content = swatch ? null : choice.label;
                 return choice.toggle ? (
                   <button
                     key={choice.label}
@@ -299,7 +379,7 @@ function MenuLevel({
                     aria-checked={checked}
                     {...common}
                   >
-                    {content}
+                    <ChoiceFace choice={choice} />
                   </button>
                 ) : (
                   <button
@@ -309,27 +389,40 @@ function MenuLevel({
                     aria-checked={checked}
                     {...common}
                   >
-                    {content}
+                    <ChoiceFace choice={choice} />
                   </button>
                 );
               })}
             </fieldset>
           ) : entry.checked !== undefined ? (
-            <button
-              key={entry.label}
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={entry.checked}
-              disabled={entry.disabled}
-              onPointerEnter={shut}
-              onClick={() => {
-                if (!entry.keepOpen) onClose();
-                entry.action();
-              }}
-            >
-              <span>{entry.label}</span>
-              <span className="menu-check">{entry.checked && <Icon name="check" size={15} />}</span>
-            </button>
+            <div key={entry.label} className="menu-row" onPointerEnter={shut}>
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={entry.checked}
+                disabled={entry.disabled}
+                onClick={() => {
+                  if (!entry.keepOpen) onClose();
+                  entry.action();
+                }}
+              >
+                <span style={{ fontFamily: entry.font }}>{entry.label}</span>
+                <span className="menu-check">
+                  {entry.checked && <Icon name="check" size={15} />}
+                </span>
+              </button>
+              {entry.remove && (
+                <button
+                  type="button"
+                  className="menu-remove"
+                  aria-label={entry.remove.label}
+                  title={entry.remove.label}
+                  onClick={entry.remove.action}
+                >
+                  <Icon name="close" size={13} />
+                </button>
+              )}
+            </div>
           ) : (
             <button
               key={entry.label}

@@ -4,6 +4,7 @@
  * Every test builds (and only ever deletes) its own boards.
  */
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { after, before, test } from 'node:test';
 import {
   BASE_URL,
@@ -332,6 +333,7 @@ test('right-clicking a note gives text controls; the menu stays open while styli
     return {
       style: note.content_json.style ?? {},
       fill: note.bg_color,
+      opacity: note.opacity,
       text: note.content_json.text,
     };
   };
@@ -339,10 +341,17 @@ test('right-clicking a note gives text controls; the menu stays open while styli
   await page.mouse.click(center.x, center.y, { button: 'right' });
   await page.getByRole('menuitemcheckbox', { name: 'Bold' }).click();
   await page.getByRole('menuitemradio', { name: 'Center' }).click();
-  await page.getByRole('menuitemradio', { name: 'Serif' }).click();
-  await page.getByRole('menuitemradio', { name: 'XL', exact: true }).click();
+  await page.getByRole('menuitem', { name: /^Font/ }).click();
+  await page.getByRole('menuitemcheckbox', { name: 'Serif' }).click();
   await page.getByRole('menuitemradio', { name: 'Sticky' }).click();
-  assert.equal(await page.getByRole('menu').count(), 1, 'still open after five picks');
+  await page.getByRole('slider', { name: 'Line spacing' }).fill('2');
+  await page.getByRole('slider', { name: 'Letter spacing' }).fill('0.1');
+  await page.getByRole('slider', { name: 'Opacity' }).fill('60');
+  assert.equal(
+    await page.getByRole('menu', { name: 'Board actions' }).count(),
+    1,
+    'still open after all these',
+  );
   assert.equal(
     await page.getByRole('menuitemcheckbox', { name: 'Bold' }).getAttribute('aria-checked'),
     'true',
@@ -350,7 +359,14 @@ test('right-clicking a note gives text controls; the menu stays open while styli
   );
   await page.keyboard.press('Escape');
   const styled = await style();
-  assert.deepEqual(styled.style, { bold: true, align: 'center', font: 'serif', size: 28 });
+  assert.deepEqual(styled.style, {
+    weight: 700,
+    align: 'center',
+    font: 'serif',
+    leading: 2,
+    spacing: 0.1,
+  });
+  assert.equal(styled.opacity, 0.6);
   assert.equal(styled.fill, '#f5e7ad');
 
   // Ctrl+I on the selected note; undo takes the last style change back.
@@ -366,6 +382,126 @@ test('right-clicking a note gives text controls; the menu stays open while styli
   await page.keyboard.press('Control+b');
   await page.keyboard.press('Escape');
   assert.equal((await style()).text, '**Hello **world****', 'selection wrapped as markdown');
+});
+
+test('a text slider shows on the note as it is dragged, and is one undo', async () => {
+  const { page, context } = session;
+  const seeded = await seedBoard(context.request, {
+    notes: [{ name: 'label', x: 300, y: 250, width: 260, height: 120, text: 'Hello' }],
+  });
+  await openBoard(page, seeded);
+  const id = seeded.ids.label;
+  const saved = async () => {
+    await page.waitForTimeout(400);
+    const board = await (
+      await context.request.get(`${BASE_URL}/api/boards/${seeded.boardId}`)
+    ).json();
+    return board.notes[0].content_json.style ?? {};
+  };
+  const shown = () =>
+    page.evaluate((id) => window.__refthing.nodes.find((node) => node.id === id).style, id);
+  const center = await nodeCenter(page, id);
+  await page.mouse.click(center.x, center.y, { button: 'right' });
+  const slider = page.getByRole('slider', { name: 'Slant' });
+  const track = await slider.boundingBox();
+  await page.mouse.move(track.x + 8, track.y + track.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(track.x + track.width / 2, track.y + track.height / 2, { steps: 8 });
+  await page.waitForTimeout(100);
+  assert.ok((await shown()).slant > 8, 'the note leans while dragging');
+  assert.deepEqual(await saved(), {}, 'nothing is saved until it is let go');
+  await page.mouse.up();
+  assert.ok((await saved()).slant > 8, 'letting go saves it');
+
+  // Italic and a slant of its own are one or the other.
+  await page.getByRole('menuitemcheckbox', { name: 'Italic' }).click();
+  assert.deepEqual(await saved(), { italic: true });
+
+  // Escape mid-drag puts the text back.
+  const size = page.getByRole('slider', { name: 'Size' });
+  const sizes = await size.boundingBox();
+  await page.mouse.move(sizes.x + sizes.width / 4, sizes.y + sizes.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(sizes.x + sizes.width * 0.8, sizes.y + sizes.height / 2, { steps: 5 });
+  assert.ok((await shown()).size > 60);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await page.waitForTimeout(100);
+  assert.equal((await shown()).size, 15);
+  assert.deepEqual(await saved(), { italic: true });
+
+  await page.keyboard.press('Control+z');
+  assert.ok((await saved()).slant > 8, 'undo: back to the slant');
+  await page.keyboard.press('Control+z');
+  assert.deepEqual(await saved(), {}, 'one undo for the whole drag');
+});
+
+const VARIABLE_FONT = 'C:/Windows/Fonts/bahnschrift.ttf';
+test('an added variable font: any weight, kept in the menu, there after a reload', {
+  skip: !existsSync(VARIABLE_FONT) && 'needs a variable font to add',
+}, async () => {
+  const { page, context } = session;
+  const seeded = await seedBoard(context.request, {
+    notes: [{ name: 'label', x: 300, y: 250, width: 260, height: 120, text: 'Hello' }],
+  });
+  await openBoard(page, seeded);
+  const id = seeded.ids.label;
+  const style = () =>
+    page.evaluate((id) => window.__refthing.nodes.find((node) => node.id === id).style, id);
+  const center = await nodeCenter(page, id);
+  const openMenu = () => page.mouse.click(center.x, center.y, { button: 'right' });
+
+  await openMenu();
+  await page.getByRole('menuitem', { name: /^Font/ }).click();
+  const [chooser] = await Promise.all([
+    page.waitForEvent('filechooser'),
+    page.getByRole('menuitem', { name: 'Add Font…' }).click(),
+  ]);
+  await chooser.setFiles(VARIABLE_FONT);
+  await page.waitForFunction(
+    (id) => window.__refthing.nodes.find((node) => node.id === id).style.font.family,
+    id,
+  );
+  assert.equal((await style()).font.family, 'Bahnschrift');
+
+  await openMenu();
+  const weight = page.getByRole('slider', { name: 'Weight' });
+  assert.deepEqual(
+    [await weight.getAttribute('min'), await weight.getAttribute('max')],
+    ['300', '700'],
+  );
+  await weight.fill('537');
+  assert.equal((await style()).weight, 537);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(400);
+
+  await page.reload();
+  await page.waitForFunction(() =>
+    [...document.fonts].some(
+      (face) => face.family.includes('RefThing Bahnschrift') && face.status === 'loaded',
+    ),
+  );
+  assert.equal((await style()).weight, 537);
+
+  // Off the list, the note stays in it.
+  await openMenu();
+  await page.getByRole('menuitem', { name: /^Font/ }).click();
+  await page.getByRole('button', { name: 'Remove Bahnschrift from the list' }).click();
+  assert.equal(await page.getByRole('button', { name: /^Remove Bahnschrift/ }).count(), 0);
+  assert.equal((await style()).font.family, 'Bahnschrift');
+  await page.keyboard.press('Escape');
+});
+
+test('a file that is no font is refused, and says so', async () => {
+  const { page, context } = session;
+  const seeded = await seedBoard(context.request, {
+    notes: [{ name: 'label', x: 300, y: 250, width: 260, height: 120, text: 'Hello' }],
+  });
+  await openBoard(page, seeded);
+  await page
+    .getByTestId('font-input')
+    .setInputFiles({ name: 'fake.ttf', mimeType: 'font/ttf', buffer: Buffer.from('not a font') });
+  await page.getByText('It isn’t a .ttf or .otf font.').waitFor();
 });
 
 test('added things are sized to the camera: the same on screen at any zoom', async () => {
@@ -471,7 +607,7 @@ test('note sizing: Size clips; width truncates; height scales text down once it 
   const before = await note('fits');
   const center = await nodeCenter(page, seeded.ids.fits);
   await page.mouse.click(center.x, center.y, { button: 'right' });
-  await page.getByRole('menuitemradio', { name: 'L', exact: true }).click();
+  await page.getByRole('slider', { name: 'Size' }).fill('57');
   await page.keyboard.press('Escape');
   const sized = await note('fits');
   assert.equal(sized.content_json.style.size, 20);

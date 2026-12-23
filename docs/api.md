@@ -383,14 +383,16 @@ then draws as a card. 400 for an id that isn't 11 of `A–Z a–z 0–9 - _`. Th
 lookups go out under the same rules as `items:fetch`. The item itself is
 made by the client (`restore_item`, `type = youtube`).
 
-### Texture upload — `POST /api/blobs`
+### Texture and font upload — `POST /api/blobs`
 
 Multipart; the first file part is streamed into the blob store and the
 `blobs` registry (idempotent, deduplicated like ingest) with **no item**.
-Images only (415 otherwise). **201** `{ hash, mime_type, byte_size }`. A 3D
+Images and `.ttf` / `.otf` fonts only (415 otherwise). **201** `{ hash, mime_type, byte_size }`. A 3D
 model item refers to the hash from its metadata
 (`model.textures.<color|metalness|roughness|normal|ao|mro>`), which keeps
-the blob out of GC and puts it in the board's zip export.
+the blob out of GC and puts it in the board's zip export. A note refers to its
+font's files from its style (`style.font.files[].hash`), which puts them in the
+export too; fonts are never collected.
 
 ### Blobs — `GET /blob/{hash}/{level}`
 

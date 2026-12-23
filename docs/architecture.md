@@ -62,6 +62,15 @@ WebSocket (api/ws.ts) is receive-only: other clients' diffs and job events.
   laid out by pretext rich-inline in `noteText.ts`) and carry a style in
   `content_json.style`; unfilled notes take the theme's flipped text colour,
   so note textures key on the theme and repaint when it changes.
+- **Fonts** (`fonts/`): a `.ttf` / `.otf` the user adds is stored as a blob
+  (`POST /api/blobs`), and every note set in it names its files
+  (`content_json.style.font` = `{ family, files: [{ hash, weight, italic }] }`),
+  so exports and `.ref` files carry them. The Font menu's list is per machine
+  (`fonts/library.ts`). A variable font draws any weight in its range; for
+  the rest `fonts/weights.ts` finds which weights look different, and the
+  Weight slider steps through those. Slant is a skew applied while painting,
+  so it works in any font and changes no widths (the editor shows it upright).
+  A font arriving clears the text measurements (`fontsChanged`) and repaints.
 - **DOM chrome positions from the rendered camera.** Pixi eases the camera;
   `BoardCanvas` publishes the camera it actually painted each frame
   (`onRenderedViewportChange`, committed synchronously) and every overlay

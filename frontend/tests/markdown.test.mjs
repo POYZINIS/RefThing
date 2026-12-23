@@ -98,13 +98,13 @@ test('note style: validated, defaults dropped when stored', async () => {
     },
   });
   assert.deepEqual(
-    [style.font, style.size, style.bold, style.italic, style.align, style.color, style.markdown],
-    ['serif', 28, true, false, 'center', '#d9534f', false],
+    [style.font, style.size, style.weight, style.italic, style.align, style.color, style.markdown],
+    ['serif', 28, 700, false, 'center', '#d9534f', false],
   );
   assert.equal(noteStyle({ style: { font: 'comic', size: -3, color: 'red' } }).font, 'sans');
   assert.equal(noteStyle({ style: { size: -3 } }).size, 15);
   assert.equal(noteStyle({ style: { color: 'red' } }).color, null, 'only #rrggbb colours');
-  assert.deepEqual(storedStyle({ ...DEFAULT_NOTE_STYLE, bold: true }), { bold: true });
+  assert.deepEqual(storedStyle({ ...DEFAULT_NOTE_STYLE, weight: 650 }), { weight: 650 });
   assert.deepEqual(storedStyle(DEFAULT_NOTE_STYLE), {});
 });
 

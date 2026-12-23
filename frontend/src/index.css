@@ -1492,6 +1492,79 @@ kbd {
   color: var(--color-accent);
 }
 
+.board-context-menu .menu-choices button svg {
+  display: block;
+}
+
+/* Another kind of choice on the same row (alignment, after bold/italic). */
+.board-context-menu .menu-choices button.apart {
+  margin-left: 10px;
+}
+
+/* A slider's row: name, track and value, in columns down the menu. */
+.board-context-menu .menu-slider {
+  display: grid;
+  height: 28px;
+  align-items: center;
+  grid-template-columns: 92px 1fr 44px;
+  gap: 8px;
+  padding: 0 10px;
+  color: var(--color-text-muted);
+  font-size: 12.5px;
+}
+
+.board-context-menu .menu-slider input {
+  width: 100%;
+  min-width: 110px;
+  margin: 0;
+}
+
+.board-context-menu .menu-slider output {
+  color: var(--color-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.board-context-menu .menu-slider.disabled {
+  opacity: 0.5;
+}
+
+/* What a submenu's row is set to (the current font, in that font). */
+.board-context-menu .menu-detail {
+  overflow: hidden;
+  max-width: 150px;
+  margin-left: auto;
+  color: var(--color-text-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.board-context-menu .menu-row {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.board-context-menu .menu-row > button:first-child {
+  min-width: 0;
+  flex: 1;
+}
+
+.board-context-menu .menu-remove {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  color: var(--color-text-subtle);
+  background: transparent;
+  place-items: center;
+}
+
 /* Swatches outrank the generic choice-button rules (size, radius, and the
    checked tint, which would paint over the colour). */
 .board-context-menu .menu-choices .menu-swatch {

@@ -67,6 +67,10 @@ stay) and a banner shows the parse error.
   its menu or a double-click to play just a clip of it.
 - **PDFs** show their pages: the page bar under a selected PDF,
   PageDown / PageUp, or its menu (Go to Page…).
+- **Text:** right-click a note for its font, size, weight, slant, spacing
+  and colors. **Font → Add Font…** takes `.ttf` and `.otf` files; a board
+  carries the added fonts its notes use. With a variable font, Weight moves
+  smoothly; with others it steps through the weights the font has.
 - **Drawing:** the pen button beside the colour wheel's, or `P` (a right
   click puts it away; Settings → Mouse). Lines are
   smoothed as you draw (the toolbar can turn that off), and a line drawn

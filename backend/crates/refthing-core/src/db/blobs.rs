@@ -54,11 +54,13 @@ pub async fn get(pool: &SqlitePool, hash: &str) -> Result<Option<Blob>, CoreErro
 /// (grace period and file deletion are the caller's concern). A blob is
 /// referenced by an item, or from an item's metadata: as a 3D model's
 /// texture (`model.textures.<channel>`) or a VST plugin's saved state
-/// (`vst_state`).
+/// (`vst_state`). Fonts are never swept: one the user added stays in the
+/// app's font list whether or not a note is set in it.
 pub async fn unreferenced_hashes(pool: &SqlitePool) -> Result<Vec<String>, CoreError> {
     sqlx::query_scalar::<_, String>(
         "SELECT hash FROM blobs \
-         WHERE hash NOT IN (SELECT blob_id FROM items WHERE blob_id IS NOT NULL) \
+         WHERE mime_type <> 'application/font-sfnt' \
+           AND hash NOT IN (SELECT blob_id FROM items WHERE blob_id IS NOT NULL) \
            AND hash NOT IN ( \
                SELECT t.value FROM item_metadata m, \
                       json_each(m.json, '$.model.textures') t \

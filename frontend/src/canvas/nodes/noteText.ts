@@ -1,4 +1,4 @@
-import { layoutWithLines, prepareWithSegments } from '@chenglou/pretext';
+import { clearCache, layoutWithLines, prepareWithSegments } from '@chenglou/pretext';
 import {
   layoutNextRichInlineLineRange,
   materializeRichInlineLineRange,
@@ -12,8 +12,9 @@ import { type Block, parseMarkdown, type Span } from './markdown';
  * lays out every line the canvas paints (rich-inline for markdown runs) and
  * sizes the editor.
  *
- * A note's look is its STYLE (content_json.style: font, size, bold, italic,
- * alignment, text colour, markdown on/off) plus its fill (bg_color). The
+ * A note's look is its STYLE (content_json.style: font, size, weight, italic
+ * or slant, line and letter spacing, alignment, text colour, markdown on/off)
+ * plus its fill (bg_color). The
  * painted note renders markdown; the editor shows the raw text in the same
  * font. Layout works in note units — world px ÷ the note's text `scale`
  * (imported PureRef labels are drawn several times larger); resizing reflows
@@ -44,22 +45,73 @@ export const NOTE_FONTS: Record<NoteFontId, { label: string; family: string }> =
 };
 const MONO_FAMILY = NOTE_FONTS.mono.family;
 
-export const NOTE_SIZES = [
-  { label: 'S', px: 12 },
-  { label: 'M', px: 15 },
-  { label: 'L', px: 20 },
-  { label: 'XL', px: 28 },
-  { label: 'XXL', px: 40 },
-] as const;
+/** One file of an added font: the weights it draws, upright or italic. */
+export type FontFile = { hash: string; weight: [number, number]; italic: boolean };
+/** A font the user added (fonts/library.ts): its files are blobs, named by
+ *  each note that uses it so they travel with the board. */
+export type CustomFont = { family: string; files: FontFile[] };
+export type NoteFont = NoteFontId | CustomFont;
+
+/** The CSS family an added font is loaded under (never an installed one). */
+export const customFontCss = (family: string) => `RefThing ${family}`;
+
+/** The CSS font stack of a note's font. */
+export const fontFamily = (font: NoteFont): string =>
+  typeof font === 'string'
+    ? NOTE_FONTS[font].family
+    : `"${customFontCss(font.family)}", ${NOTE_FONT_FAMILY}`;
+
+export const sameFont = (a: NoteFont, b: NoteFont): boolean =>
+  typeof a === 'string' || typeof b === 'string' ? a === b : a.family === b.family;
+
+/** An added font as stored, validated; null when it isn't one. */
+export function customFont(raw: unknown): CustomFont | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const { family, files } = raw as { family?: unknown; files?: unknown };
+  if (typeof family !== 'string' || !Array.isArray(files)) return null;
+  // The name goes into a quoted CSS string.
+  const name = family
+    .replace(/["\\\p{Cc}]/gu, '')
+    .trim()
+    .slice(0, 100);
+  const valid = files.flatMap((file: Partial<FontFile> | null): FontFile[] => {
+    const weight = file?.weight;
+    if (typeof file?.hash !== 'string' || !/^[0-9a-f]{64}$/.test(file.hash)) return [];
+    if (!Array.isArray(weight) || weight.length !== 2) return [];
+    if (!weight.every((w) => typeof w === 'number' && w >= 1 && w <= 1000)) return [];
+    return [{ hash: file.hash, weight: [weight[0], weight[1]], italic: file.italic === true }];
+  });
+  return name && valid.length > 0 ? { family: name, files: valid } : null;
+}
+
+/** What the sliders reach. */
+export const NOTE_LIMITS = {
+  /** Text size, note units. */
+  size: [8, 200],
+  /** Degrees the letters lean. */
+  slant: [0, 30],
+  /** Line height ÷ text size. */
+  leading: [0.8, 3],
+  /** Space added between letters ÷ text size. */
+  spacing: [-0.1, 0.5],
+} as const;
 
 export type NoteAlign = 'left' | 'center' | 'right';
 
 export type NoteStyle = {
-  font: NoteFontId;
+  font: NoteFont;
   /** Text size in note units (px at scale 1). */
   size: number;
-  bold: boolean;
+  /** CSS font weight, 1–1000; the font draws the nearest it has. */
+  weight: number;
+  /** The font's own italic. */
   italic: boolean;
+  /** Degrees the letters lean, in any font (instead of `italic`). */
+  slant: number;
+  /** Line height ÷ text size. */
+  leading: number;
+  /** Space added between letters ÷ text size. */
+  spacing: number;
   align: NoteAlign;
   /** Text colour; null = automatic (contrast with the fill, else the theme). */
   color: string | null;
@@ -70,21 +122,27 @@ export type NoteStyle = {
 export const DEFAULT_NOTE_STYLE: NoteStyle = {
   font: 'sans',
   size: NOTE_FONT_PX,
-  bold: false,
+  weight: 400,
   italic: false,
+  slant: 0,
+  leading: NOTE_LINE_HEIGHT_PX / NOTE_FONT_PX,
+  spacing: 0,
   align: 'left',
   color: null,
   markdown: true,
 };
 
-export const lineHeightFor = (px: number) => px * (NOTE_LINE_HEIGHT_PX / NOTE_FONT_PX);
+export const BOLD = 700;
+export const isBold = (style: NoteStyle) => style.weight >= 600;
+
+export const lineHeightFor = (px: number, leading = DEFAULT_NOTE_STYLE.leading) => px * leading;
 
 export function fontString(
   family: string,
   px: number,
-  { bold = false, italic = false }: { bold?: boolean; italic?: boolean } = {},
+  { weight = 400, italic = false }: { weight?: number; italic?: boolean } = {},
 ): string {
-  return `${italic ? 'italic ' : ''}${bold ? 700 : 400} ${px}px ${family}`;
+  return `${italic ? 'italic ' : ''}${weight} ${px}px ${family}`;
 }
 
 // --------------------------------------------------------------- content --
@@ -100,14 +158,21 @@ export function noteStyle(content: unknown): NoteStyle {
       : null;
   if (typeof raw !== 'object' || raw === null) return DEFAULT_NOTE_STYLE;
   const s = raw as Record<string, unknown>;
+  const number = (value: unknown, min: number, max: number, fallback: number) =>
+    typeof value === 'number' && value >= min && value <= max ? value : fallback;
+  const base = DEFAULT_NOTE_STYLE;
   return {
-    font: typeof s.font === 'string' && s.font in NOTE_FONTS ? (s.font as NoteFontId) : 'sans',
-    size:
-      typeof s.size === 'number' && Number.isFinite(s.size) && s.size >= 6 && s.size <= 200
-        ? s.size
-        : NOTE_FONT_PX,
-    bold: s.bold === true,
+    font:
+      typeof s.font === 'string' && Object.hasOwn(NOTE_FONTS, s.font)
+        ? (s.font as NoteFontId)
+        : (customFont(s.font) ?? base.font),
+    size: number(s.size, 6, NOTE_LIMITS.size[1], base.size),
+    // Notes from before weights say only `bold`.
+    weight: number(s.weight, 1, 1000, s.bold === true ? BOLD : base.weight),
     italic: s.italic === true,
+    slant: number(s.slant, ...NOTE_LIMITS.slant, base.slant),
+    leading: number(s.leading, ...NOTE_LIMITS.leading, base.leading),
+    spacing: number(s.spacing, ...NOTE_LIMITS.spacing, base.spacing),
     align: s.align === 'center' || s.align === 'right' ? s.align : 'left',
     color: isHex(s.color) ? s.color : null,
     markdown: s.markdown !== false,
@@ -121,6 +186,13 @@ export function storedStyle(style: NoteStyle): Partial<NoteStyle> {
     if (style[key] !== DEFAULT_NOTE_STYLE[key]) (out as Record<string, unknown>)[key] = style[key];
   }
   return out;
+}
+
+/** A note's content restyled: everything else in it stays. */
+export function restyled(content: unknown, patch: Partial<NoteStyle>): Record<string, unknown> {
+  const { style: _old, ...rest } = (content ?? {}) as Record<string, unknown>;
+  const stored = storedStyle({ ...noteStyle(content), ...patch });
+  return Object.keys(stored).length > 0 ? { ...rest, style: stored } : rest;
 }
 
 /** A note's text scale (`content_json.scale`); 1 when absent or invalid. */
@@ -206,6 +278,17 @@ export function currentTheme(): 'light' | 'dark' {
 
 // ------------------------------------------------------- editor (raw) --
 
+let generation = 0;
+/** Which fonts text was last measured with: part of any key to drawn text. */
+export const fontGeneration = () => generation;
+/** A font arrived: everything measured without it is out of date. */
+export function fontsChanged(): void {
+  generation += 1;
+  clearCache();
+  rawCache.clear();
+  docCache.clear();
+}
+
 export type NoteLayout = { lines: string[]; contentHeight: number };
 
 const rawCache = new Map<string, NoteLayout>();
@@ -219,12 +302,13 @@ export function layoutNoteText(
   style: NoteStyle = DEFAULT_NOTE_STYLE,
 ): NoteLayout {
   const innerWidth = Math.max(1, width / scale - NOTE_TEXT_INSET_PX * 2);
-  const font = fontString(NOTE_FONTS[style.font].family, style.size, style);
-  const lineHeight = lineHeightFor(style.size);
-  const key = `${innerWidth}\u0000${scale}\u0000${font}\u0000${text}`;
+  const font = fontString(fontFamily(style.font), style.size, style);
+  const lineHeight = lineHeightFor(style.size, style.leading);
+  const letterSpacing = style.size * style.spacing;
+  const key = `${innerWidth}\u0000${scale}\u0000${font}\u0000${lineHeight}\u0000${letterSpacing}\u0000${text}`;
   const cached = rawCache.get(key);
   if (cached) return cached;
-  const prepared = prepareWithSegments(text, font, { whiteSpace: 'pre-wrap' });
+  const prepared = prepareWithSegments(text, font, { whiteSpace: 'pre-wrap', letterSpacing });
   const result = layoutWithLines(prepared, innerWidth, lineHeight);
   // Browsers size an empty block to one line (pretext README).
   const lineCount = Math.max(1, result.lineCount);
@@ -248,6 +332,10 @@ export type PaintRun = {
   muted?: boolean;
   strike?: boolean;
   underline?: boolean;
+  /** Degrees the letters lean. */
+  slant?: number;
+  /** Space added after each letter. */
+  spacing?: number;
   /** Code: drawn on a tinted chip `pad` wide on each side. */
   code?: { pad: number };
 };
@@ -260,7 +348,7 @@ export type PaintLine = {
   runs: PaintRun[];
   marker?:
     | { kind: 'bullet'; x: number }
-    | { kind: 'ordered'; x: number; text: string; font: string }
+    | { kind: 'ordered'; x: number; text: string; font: string; slant: number }
     | { kind: 'task'; x: number; checked: boolean };
   /** A quote's bar, at x. */
   quoteBar?: number;
@@ -297,7 +385,7 @@ export function layoutNoteDocument(
     ? layoutBlocks(parseMarkdown(text), inner, style)
     : layoutPlain(text, inner, style);
   const bottom = lines.reduce((end, line) => Math.max(end, line.y + line.height), 0);
-  const used = Math.max(bottom - NOTE_TEXT_INSET_PX, lineHeightFor(style.size));
+  const used = Math.max(bottom - NOTE_TEXT_INSET_PX, lineHeightFor(style.size, style.leading));
   const document = {
     lines,
     left: NOTE_TEXT_INSET_PX,
@@ -313,9 +401,10 @@ const alignOffset = (align: NoteAlign, room: number) =>
   align === 'center' ? room / 2 : align === 'right' ? room : 0;
 
 function layoutPlain(text: string, inner: number, style: NoteStyle): PaintLine[] {
-  const font = fontString(NOTE_FONTS[style.font].family, style.size, style);
-  const lineHeight = lineHeightFor(style.size);
-  const prepared = prepareWithSegments(text, font, { whiteSpace: 'pre-wrap' });
+  const font = fontString(fontFamily(style.font), style.size, style);
+  const lineHeight = lineHeightFor(style.size, style.leading);
+  const letterSpacing = style.size * style.spacing;
+  const prepared = prepareWithSegments(text, font, { whiteSpace: 'pre-wrap', letterSpacing });
   const { lines } = layoutWithLines(prepared, inner, lineHeight);
   return lines.map((line, index) => ({
     y: NOTE_TEXT_INSET_PX + index * lineHeight,
@@ -327,6 +416,8 @@ function layoutPlain(text: string, inner: number, style: NoteStyle): PaintLine[]
         text: line.text,
         font,
         width: line.width,
+        slant: style.slant,
+        spacing: letterSpacing,
       },
     ],
   }));
@@ -335,15 +426,17 @@ function layoutPlain(text: string, inner: number, style: NoteStyle): PaintLine[]
 const HEADING_SCALE = { 1: 1.6, 2: 1.3, 3: 1.12 } as const;
 
 function layoutBlocks(blocks: Block[], inner: number, style: NoteStyle): PaintLine[] {
-  const family = NOTE_FONTS[style.font].family;
+  const family = fontFamily(style.font);
   const base = style.size;
+  // Headings and code keep their own line heights, in proportion.
+  const looser = style.leading / DEFAULT_NOTE_STYLE.leading;
   const out: PaintLine[] = [];
   let y = NOTE_TEXT_INSET_PX;
   const indentStep = base * 1.3;
 
   for (const [index, block] of blocks.entries()) {
     if (block.kind === 'blank') {
-      y += lineHeightFor(base) * 0.6;
+      y += lineHeightFor(base, style.leading) * 0.6;
       continue;
     }
     if (block.kind === 'rule') {
@@ -354,7 +447,7 @@ function layoutBlocks(blocks: Block[], inner: number, style: NoteStyle): PaintLi
     }
     if (block.kind === 'code') {
       const px = base * 0.9;
-      const lineHeight = px * 1.45;
+      const lineHeight = px * 1.45 * looser;
       const pad = base * 0.5;
       const font = fontString(MONO_FAMILY, px);
       const prepared = prepareWithSegments(block.text, font, { whiteSpace: 'pre-wrap' });
@@ -376,7 +469,7 @@ function layoutBlocks(blocks: Block[], inner: number, style: NoteStyle): PaintLi
 
     const heading = block.kind === 'heading';
     const px = heading ? base * HEADING_SCALE[block.level] : base;
-    const lineHeight = heading ? px * 1.3 : lineHeightFor(px);
+    const lineHeight = heading ? px * 1.3 * looser : lineHeightFor(px, style.leading);
     if (heading && index > 0) y += base * 0.3;
     const quote = block.kind === 'quote';
     const listDepth =
@@ -404,9 +497,12 @@ function layoutBlocks(blocks: Block[], inner: number, style: NoteStyle): PaintLi
         : {
             text: span.text,
             font: fontString(family, px, {
-              bold: style.bold || heading || !!span.bold,
+              // Bold in the text stands out from a light note, and never
+              // thins a heavy one.
+              weight: heading || span.bold ? Math.max(BOLD, style.weight) : style.weight,
               italic: style.italic || quote || !!span.italic,
             }),
+            letterSpacing: px * style.spacing,
           },
     );
     const prepared = prepareRichInline(items);
@@ -430,6 +526,8 @@ function layoutBlocks(blocks: Block[], inner: number, style: NoteStyle): PaintLi
           muted: quote,
           strike: span.strike,
           underline: span.link,
+          slant: span.code ? 0 : style.slant,
+          spacing: span.code ? 0 : px * style.spacing,
           code: span.code ? { pad: (item.extraWidth ?? 0) / 2 } : undefined,
         });
         x += fragment.occupiedWidth;
@@ -444,7 +542,13 @@ function layoutBlocks(blocks: Block[], inner: number, style: NoteStyle): PaintLi
           first && block.kind === 'bullet'
             ? { kind: 'bullet', x: markerX }
             : first && block.kind === 'ordered'
-              ? { kind: 'ordered', x: markerX, text: block.marker, font: fontString(family, px) }
+              ? {
+                  kind: 'ordered',
+                  x: markerX,
+                  text: block.marker,
+                  font: fontString(family, px, style),
+                  slant: style.slant,
+                }
               : first && block.kind === 'task'
                 ? { kind: 'task', x: markerX, checked: block.checked }
                 : undefined,

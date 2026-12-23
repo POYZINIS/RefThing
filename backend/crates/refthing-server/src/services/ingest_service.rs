@@ -147,8 +147,8 @@ pub struct StoredBlob {
 }
 
 /// Handles `POST /api/blobs`: the first file part goes into the blob store
-/// and the registry (idempotent, like ingest), with no item. Images only —
-/// these are textures.
+/// and the registry (idempotent, like ingest), with no item. Images (3D
+/// models' textures) and `.ttf` / `.otf` fonts (notes' own) only.
 pub async fn store_blob(state: &AppState, mut multipart: Multipart) -> AppResult<StoredBlob> {
     while let Some(field) = multipart
         .next_field()
@@ -160,7 +160,7 @@ pub async fn store_blob(state: &AppState, mut multipart: Multipart) -> AppResult
         }
         let filename = field.file_name().map(str::to_string);
         let blob = state.blob_store.put(FieldReader::new(field)).await?;
-        if !blob.mime.starts_with("image/") {
+        if !blob.mime.starts_with("image/") && blob.mime != "application/font-sfnt" {
             return Err(AppError::UnsupportedMedia(blob.mime));
         }
         register_image(state, filename.as_deref(), &blob).await?;

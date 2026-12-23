@@ -1,6 +1,7 @@
 import { Texture } from 'pixi.js';
 import {
   currentTheme,
+  fontGeneration,
   layoutNoteDocument,
   NOTE_BORDER_PX,
   type NoteColors,
@@ -38,9 +39,10 @@ export class NoteTextureSource implements TextureSource<NoteNode> {
       MAX_TEXTURE_PX / Math.max(1, node.width),
       MAX_TEXTURE_PX / Math.max(1, node.height),
     );
-    // The theme is part of the key: an unfilled note's text follows it.
+    // The theme is part of the key: an unfilled note's text follows it. So
+    // are the fonts loaded: one that arrives redraws the text set in it.
     const theme = currentTheme();
-    const key = `${scale}|${node.width}|${node.height}|${node.bgColor}|${node.textScale}|${theme}|${JSON.stringify(node.style)}|${node.text}`;
+    const key = `${scale}|${node.width}|${node.height}|${node.bgColor}|${node.textScale}|${theme}|${fontGeneration()}|${JSON.stringify(node.style)}|${node.text}`;
     const existing = this.entries.get(node.id);
     if (existing?.key === key) return existing.texture;
     const texture = Texture.from(paintNote(node, scale, theme));
@@ -136,7 +138,7 @@ function paintLine(
     } else if (marker.kind === 'ordered') {
       context.font = marker.font;
       context.textBaseline = 'middle';
-      context.fillText(marker.text, marker.x, middle);
+      fillLeaning(context, marker.text, marker.x, middle, marker.slant);
     } else {
       const size = line.px * 0.78;
       const top = middle - size / 2;
@@ -166,7 +168,9 @@ function paintLine(
     }
     context.font = run.font;
     context.fillStyle = run.muted ? colors.muted : colors.text;
-    context.fillText(run.text, run.x + pad, middle);
+    context.letterSpacing = `${run.spacing ?? 0}px`;
+    fillLeaning(context, run.text, run.x + pad, middle, run.slant ?? 0);
+    context.letterSpacing = '0px';
     if (run.strike || run.underline) {
       const textWidth = run.width - pad * 2;
       const thickness = Math.max(1, line.px * 0.07);
@@ -174,4 +178,25 @@ function paintLine(
       context.fillRect(run.x + pad, at - thickness / 2, textWidth, thickness);
     }
   }
+}
+
+/** Text at (x, middle), its letters leaning right by `slant` degrees about
+ *  the middle of the line. (A slant in the font string is ignored by most
+ *  fonts, and widths don't change: the layout is the upright one.) */
+function fillLeaning(
+  context: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  middle: number,
+  slant: number,
+): void {
+  if (slant === 0) {
+    context.fillText(text, x, middle);
+    return;
+  }
+  const lean = Math.tan((slant * Math.PI) / 180);
+  context.save();
+  context.transform(1, 0, -lean, 1, lean * middle, 0);
+  context.fillText(text, x, middle);
+  context.restore();
 }

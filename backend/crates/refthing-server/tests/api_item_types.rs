@@ -484,6 +484,66 @@ async fn model_textures_are_stored_kept_and_exported() {
     );
 }
 
+/// A font a note is set in is a blob the note's style names: it is stored,
+/// kept, and travels with the board's export.
+#[tokio::test]
+async fn note_fonts_are_stored_kept_and_exported() {
+    let app = spawn_app().await;
+    let board = boards::create(&app.state.pools.write, "b")
+        .await
+        .expect("board")
+        .id;
+    let bytes = [b"\x00\x01\x00\x00\x00\x00".as_slice(), &[3u8; 64]].concat();
+    let form = reqwest::multipart::Form::new().part(
+        "file",
+        reqwest::multipart::Part::bytes(bytes).file_name("Face.ttf"),
+    );
+    let response = reqwest::Client::new()
+        .post(format!("{}/api/blobs", app.base))
+        .multipart(form)
+        .send()
+        .await
+        .expect("upload");
+    assert_eq!(response.status(), 201);
+    let stored: Value = response.json().await.expect("json");
+    let font = stored["hash"].as_str().expect("hash").to_string();
+
+    let exported = || async {
+        let root = app.dir.path().join("blobs");
+        let archive = refthing_core::export::export_board(&app.state.pools, &root, board)
+            .await
+            .expect("export");
+        let file = std::fs::File::open(&archive).expect("archive");
+        let zip = zip::ZipArchive::new(file).expect("zip");
+        zip.file_names().any(|name| name.contains(&font))
+    };
+    assert!(!exported().await, "no note is set in it yet");
+    let swept = refthing_core::db::blobs::unreferenced_hashes(&app.state.pools.read)
+        .await
+        .expect("sweep set");
+    assert!(!swept.contains(&font), "an added font is kept unused");
+
+    // Notes in a built-in font (a plain name) are there too.
+    for content in [
+        serde_json::json!({ "text": "a", "style": { "font": "serif" } }),
+        serde_json::json!({ "text": "b", "style": { "font": {
+            "family": "Face",
+            "files": [{ "hash": font, "weight": [400, 400], "italic": false }],
+        } } }),
+    ] {
+        sqlx::query(
+            "INSERT INTO notes (id, board_id, width, height, content_json) VALUES (?, ?, 1, 1, ?)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(board)
+        .bind(content.to_string())
+        .execute(&app.state.pools.write)
+        .await
+        .expect("note");
+    }
+    assert!(exported().await, "the font is in the export");
+}
+
 /// A committed fixture (0.3 s of a 440 Hz tone, refthing-core's).
 fn media_fixture(name: &str) -> Vec<u8> {
     std::fs::read(

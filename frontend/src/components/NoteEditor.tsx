@@ -2,12 +2,12 @@ import { useEffect, useRef, useState } from 'react';
 import type { Note } from '@/api/client';
 import type { ViewportState } from '@/canvas/BoardCanvas';
 import {
+  fontFamily,
   fontString,
   grownNoteHeight,
   layoutNoteText,
   lineHeightFor,
   NOTE_BORDER_PX,
-  NOTE_FONTS,
   NOTE_MAX_HEIGHT_PX,
   NOTE_PADDING_PX,
   noteColors,
@@ -137,8 +137,11 @@ export function NoteEditor({ note, viewport, onGrow, onCommit, onExit }: NoteEdi
         // (border + padding) is exactly the painted one.
         padding: NOTE_PADDING_PX + NOTE_BORDER_PX - NOTE_BORDER_PX / textScale,
         borderRadius: 4 / textScale,
-        font: `${fontString(NOTE_FONTS[style.font].family, style.size, style)}`,
-        lineHeight: `${lineHeightFor(style.size)}px`,
+        // A textarea can't lean its letters by degrees: a slanted note edits
+        // upright, on the same lines (leaning changes no widths).
+        font: fontString(fontFamily(style.font), style.size, style),
+        letterSpacing: `${style.size * style.spacing}px`,
+        lineHeight: `${lineHeightFor(style.size, style.leading)}px`,
         textAlign: style.align,
         color: colors.text,
         caretColor: colors.text,
